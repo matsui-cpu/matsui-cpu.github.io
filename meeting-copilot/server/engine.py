@@ -63,12 +63,14 @@ def _fmt_t(sec: float) -> str:
 
 
 class Engine:
-    def __init__(self, llm: LLM, cfg: EngineConfig | None = None):
+    def __init__(self, llm: LLM, cfg: EngineConfig | None = None, copilot_llm: LLM | None = None):
         self.llm = llm
+        self.copilot_llm = copilot_llm or llm   # 回答案だけ小さく速いモデルにする場合
         self.cfg = cfg or EngineConfig()
         self.subscribers: set[asyncio.Queue] = set()
         self.status = {"asr": "off", "asr_detail": "", "llm": llm.label, "llm_detail": "", "busy": False}
         self.context = ""
+        self.kb = None                     # server/kb.py KnowledgeBase（--kb 指定時）
         self._llm_ok: bool | None = None
         self._board_lock = asyncio.Lock()
         self._llm_lock = asyncio.Lock()   # Ollama はCPUだと1件ずつしか捌けないので直列化
@@ -118,7 +120,7 @@ class Engine:
 
     def snapshot(self) -> dict:
         self.state["meeting"]["elapsed"] = self.elapsed() if not self.segments else max(self.elapsed(), self.segments[-1].get("end", 0))
-        self.state["stats"]["llm_calls"] = self.llm.calls
+        self.state["stats"]["llm_calls"] = self.llm.calls + (self.copilot_llm.calls if self.copilot_llm is not self.llm else 0)
         return self.state
 
     @property
@@ -320,13 +322,14 @@ class Engine:
             i += 1
         return segs, i
 
-    async def _call_llm(self, system: str, user: str, schema: dict, max_tokens: int, label: str):
+    async def _call_llm(self, system: str, user: str, schema: dict, max_tokens: int, label: str, llm: LLM | None = None):
         """LLM呼び出し（直列化・失敗時None）。"""
+        llm = llm or self.llm
         async with self._llm_lock:
             self.set_status(busy=True)
             try:
-                out = await asyncio.to_thread(self.llm.chat_json, system, user, schema, max_tokens)
-                self.set_status(llm_detail=f"{label} {self.llm.last_latency:.1f}s")
+                out = await asyncio.to_thread(llm.chat_json, system, user, schema, max_tokens)
+                self.set_status(llm_detail=f"{label} {llm.last_latency:.1f}s")
                 return out if isinstance(out, dict) else None
             except Exception as e:  # noqa: BLE001
                 self._llm_ok = None
@@ -467,6 +470,10 @@ class Engine:
                 self.kw[w] += 1
         st["keywords"] = [{"word": w, "count": c} for w, c in self.kw.most_common(30)]
         # 全体要約がまだ無い（ルールベース等）場合は島の見出しから作る
+        if not d.get("theme") and self.kw:
+            top = [w for w, _ in self.kw.most_common(6) if not re.match(r"^\d", w)][:2]
+            if top:
+                m["theme"] = "・".join(top)
         if not m["theme"] and st["topics"]:
             m["theme"] = st["topics"][0]["title"]
         if not d.get("summary") and st["topics"]:
@@ -482,6 +489,9 @@ class Engine:
         parts.append(f"## 会議の状況\nテーマ: {st['meeting']['theme']}\n全体要約: {st['meeting']['summary']}")
         if at:
             parts.append(f"現在のトピック: {at['title']} — {at['summary']}")
+        refs = getattr(self, "_refs", [])
+        if refs:
+            parts.append("## 手元資料（関連箇所。回答案の根拠に使う。書いていないことは断定しない）\n" + "\n".join(f"- [{r['title']}] {r['text']}" for r in refs))
         if st["decisions"]:
             parts.append("決定済み: " + " / ".join(x["text"] for x in st["decisions"][-6:]))
         oq = [q["text"] for q in st["questions"] if not q["answered"]]
@@ -501,13 +511,18 @@ class Engine:
             recent = [s for s in self.segments[-40:] if s["t"] >= end_t - self.cfg.copilot_window] or self.segments[-5:]
             cursor = len(self.segments)
             gen = self._gen
+            self._refs = []
+            if self.kb is not None:
+                others = [s for s in recent if s.get("speaker") not in ("自分", "me")] or recent
+                self._refs = self.kb.search(" ".join(s["text"] for s in others[-3:]), k=3)
             out = None
             if await self._llm_ready():
-                out = await self._call_llm(self._copilot_system(), self._copilot_prompt(recent), prompts.COPILOT_SCHEMA, 900, "copilot")
+                out = await self._call_llm(self._copilot_system(), self._copilot_prompt(recent), prompts.COPILOT_SCHEMA, 900, "copilot", self.copilot_llm)
             if gen != self._gen:
                 return
             if out is None:
-                all_text = self.context + "\n" + "\n".join(s["text"] for s in self.segments[-400:])
+                # 不足情報は「会議で実際に話されたか」で判定（会議前情報は含めない）
+                all_text = "\n".join(s["text"] for s in self.segments[-600:])
                 out = rules.copilot(recent, all_text, self.context, self.profile["checklist"], self.profile.get("anticipate"))
             cp = self.state["copilot"]
             cp["updated_at"] = time.time()
@@ -522,7 +537,10 @@ class Engine:
                 {"q": str(a.get("q", ""))[:120], "a": str(a.get("a", ""))[:160]} for a in _lst(out.get("anticipate")) if isinstance(a, dict)
             ][:4]
             cp["risks"] = [_txt(x)[:120] for x in _lst(out.get("risks")) if _txt(x)][:4]
+            if (not cp["risks"] or cp["risks"][0].startswith("（ルールベース）")) and self.state["concerns"]:
+                cp["risks"] = [c["text"] for c in self.state["concerns"][-3:]]
             cp["missing"] = [_txt(x)[:60] for x in _lst(out.get("missing")) if _txt(x)][:6]
+            cp["refs"] = [{"title": r["title"], "text": r["text"]} for r in self._refs]
             self.copilot_cursor = cursor
             self.last_copilot_at = time.time()
             self.push_state()

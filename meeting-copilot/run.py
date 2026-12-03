@@ -29,11 +29,13 @@ def main():
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--title", default="会議")
     p.add_argument("--mode", default="general", help="会議タイプ: general/sales/internal/1on1/interview/brainstorm/support/decision")
+    p.add_argument("--kb", help="手元資料フォルダ（.md/.txt: 製品資料・FAQ・価格表・過去議事録など）。回答案の根拠に使う")
     p.add_argument("--context", help="会議前情報のテキスト/Markdownファイル（目的・自分の立場・相手・想定論点・NG事項）")
     # LLM
     p.add_argument("--llm", default="ollama", choices=["ollama", "openai", "none"])
     p.add_argument("--llm-url", default=None, help="既定: ollama=http://localhost:11434 / openai=http://localhost:1234")
     p.add_argument("--llm-model", default="qwen3:8b")
+    p.add_argument("--copilot-model", default=None, help="回答案だけ別の(小さく速い)モデルにする 例: qwen3:4b")
     p.add_argument("--num-ctx", type=int, default=8192)
     p.add_argument("--board-interval", type=float, default=30.0, help="ボード更新間隔(秒)")
     p.add_argument("--copilot-interval", type=float, default=15.0, help="コパイロット更新間隔(秒)")
@@ -66,9 +68,21 @@ def main():
 
     url = a.llm_url or ("http://localhost:11434" if a.llm == "ollama" else "http://localhost:1234")
     llm = LLM(LLMConfig(backend=a.llm, base_url=url, model=a.llm_model, num_ctx=a.num_ctx))
-    engine = Engine(llm, EngineConfig(board_interval=a.board_interval, copilot_interval=a.copilot_interval, title=a.title, mode=a.mode))
+    cllm = None
+    if a.copilot_model:
+        cllm = LLM(LLMConfig(backend=a.llm, base_url=url, model=a.copilot_model, num_ctx=a.num_ctx))
+    engine = Engine(llm, copilot_llm=cllm, cfg=EngineConfig(board_interval=a.board_interval, copilot_interval=a.copilot_interval, title=a.title, mode=a.mode))
     if a.context:
         engine.context = Path(a.context).read_text(encoding="utf-8")
+    if a.kb:
+        from server.kb import KnowledgeBase
+
+        engine.kb = KnowledgeBase()
+        print(f"  手元資料: {engine.kb.load_dir(a.kb)} 件の断片を読み込みました ({a.kb})")
+    if engine.context and not a.hotwords:
+        from server.kb import hotwords_from_context
+
+        a.hotwords = hotwords_from_context(engine.context)
 
     replay = None
     if a.replay:

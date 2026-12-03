@@ -272,6 +272,7 @@ html.printing *{animation:none!important;-webkit-print-color-adjust:exact;print-
   .isl,.sec,.note,.dec,.con,.q{break-inside:avoid}
   *{animation:none!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }
+body.snapshot #foot,body.snapshot .add,body.snapshot #acts .btn:not(#btnPrint),body.snapshot .cpy,body.snapshot #chAsr,body.snapshot #chBusy{display:none!important}
 </style>
 </head>
 <body>
@@ -307,6 +308,7 @@ html.printing *{animation:none!important;-webkit-print-color-adjust:exact;print-
   <button class="btn" id="btnCtx" type="button">📝 会議前情報</button>
   <a class="btn" id="btnDl" href="/api/export.md" download="minutes.md">⬇ 議事録DL</a>
   <a class="btn" id="btnFinal" href="/api/final.md" download="minutes_final.md" title="ローカルLLMで清書（数十秒かかります）">✨ 清書議事録</a>
+  <a class="btn" id="btnSnap" href="/api/snapshot.html" download="graphic-recording.html" title="ボードを1枚のHTMLとして保存（共有用・サーバ不要で開ける）">📸 グラレコ保存</a>
   <button class="btn" id="btnPrint" type="button">🖨 印刷</button>
   <button class="btn warn" id="btnReset" type="button">🗑 リセット</button>
   </div>
@@ -357,6 +359,7 @@ html.printing *{animation:none!important;-webkit-print-color-adjust:exact;print-
     <section class="cs" id="csFocus"><h3><i>👂</i>いま問われていること</h3><div id="focusBox" class="sk">—</div></section>
     <section class="cs" id="csRep"><h3><i>💬</i>回答案 <span class="cnt">クリックでコピー</span></h3><div id="repL"></div></section>
     <section class="cs" id="csAsk"><h3><i>🙋</i>こちらから聞くべき質問</h3><ul class="cl" id="askL"></ul></section>
+    <section class="cs" id="csRefs" hidden><h3><i>📚</i>手元資料から（関連する記述）</h3><div id="refL"></div></section>
     <section class="cs" id="csAnt"><h3><i>🔮</i>次に来そうな質問と答え方</h3><div id="antL"></div></section>
     <section class="cs" id="csRisk"><h3><i>🚧</i>いまの流れの懸念</h3><ul class="cl" id="riskL"></ul></section>
     <section class="cs" id="csMiss"><h3><i>🧩</i>不足情報チェックリスト</h3><div id="missL"></div></section>
@@ -691,6 +694,10 @@ function renderCopilot() {
   if (!an.length) ant.append(h('div', { class: 'none', text: '予測はまだありません' }));
   an.forEach(a => ant.append(h('div', { class: 'ant' }, h('div', { class: 'aq', text: 'Q. ' + str(a.q) }), a.a ? h('div', { class: 'aa', text: '💡 ' + str(a.a) }) : null)));
   flashIf('csAnt', 'anticipate', an);
+  const refs = arr(c.refs).filter(r => r && r.text);
+  const rl = $('refL'); clear(rl); $('csRefs').hidden = !refs.length;
+  refs.forEach(r => rl.append(h('div', { class: 'ant' }, h('div', { class: 'aq', text: '📄 ' + str(r.title) }), h('div', { class: 'aa', text: str(r.text) }))));
+  flashIf('csRefs', 'refs', refs);
   simple('riskL', arr(c.risks), '目立った懸念はありません'); flashIf('csRisk', 'risks', c.risks);
   const ms = $('missL'); clear(ms);
   if (!arr(c.missing).length) ms.append(h('div', { class: 'none', text: '不足情報はありません' }));
@@ -1016,7 +1023,15 @@ $('btnDl').addEventListener('click', e => {
 /* ---------- boot ---------- */
 renderAll(); renderStatus();
 const dv = params.get('demo');
-if (dv === '1' || dv === 'true') startDemo(); else connect();
+const SNAP = window.__SNAPSHOT__;
+if (SNAP && SNAP.state) {
+  // 会議後に共有する静的スナップショット（サーバ不要）
+  document.body.classList.add('snapshot');
+  conn = 'on';
+  ST = { asr: 'off', asr_detail: 'スナップショット', llm: str((SNAP.status || {}).llm), llm_detail: '', busy: false };
+  ui.first = true; applyState(SNAP.state, true); renderStatus();
+  const ch = $('chConn'); if (ch) ch.textContent = '📸 ' + str(SNAP.saved_at || 'スナップショット');
+} else if (dv === '1' || dv === 'true') startDemo(); else connect();
 })();
 </script>
 </body>

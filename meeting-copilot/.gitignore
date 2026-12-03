@@ -6,3 +6,4 @@ context*.md
 my_context*.md
 out/
 !samples/context_sample.md
+my_kb/

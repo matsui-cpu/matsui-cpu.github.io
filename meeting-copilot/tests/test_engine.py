@@ -156,3 +156,22 @@ def test_malformed_llm_output_does_not_break(tmp_path):
     assert st["topics"][0]["points"] == ["予算は800万円"]
     assert [d["text"] for d in st["decisions"]] == ["予算は800万円で確定"]
     assert st["keywords"][0]["word"] == "予算"
+
+
+def test_kb_refs_in_copilot(tmp_path):
+    from server.kb import KnowledgeBase
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    e.kb = KnowledgeBase()
+    assert e.kb.load_dir(str(Path(__file__).resolve().parent.parent / "samples" / "kb")) > 3
+    e.add_segment("クラウドだとセキュリティは大丈夫ですか？ログはどのくらい保管できますか？", "相手", "test")
+    asyncio.run(e.update_copilot())
+    assert e.state["copilot"]["refs"] and "セキュリティ" in e.state["copilot"]["refs"][0]["title"]
+    assert "手元資料" in e._copilot_prompt(e.segments)
+
+
+def test_snapshot_html(tmp_path):
+    from server.app import build_snapshot
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    e.add_segment("</script><b>x</b> 予算の話です", "相手", "test")
+    html = build_snapshot(e)
+    assert "window.__SNAPSHOT__" in html and "</script><b>" not in html

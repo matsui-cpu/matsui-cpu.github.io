@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
 from .engine import Engine
 
@@ -45,6 +45,21 @@ def parse_replay(path: str) -> list[dict]:
         out.append({"t": t, "speaker": spk.strip(), "text": text.strip()})
         t += max(2.0, len(text) / 7)
     return out
+
+
+def build_snapshot(engine: Engine) -> str:
+    """グラレコボードを1枚のHTMLに固めて保存できるようにする（サーバ不要で開ける・共有用）。"""
+    import time as _t
+
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    st = json.loads(json.dumps(engine.snapshot()))
+    data = json.dumps(
+        {"state": st, "status": {"llm": engine.status.get("llm", "")}, "saved_at": _t.strftime("%Y-%m-%d %H:%M")},
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
+    inject = f"<script>window.__SNAPSHOT__={data};</script>\n"
+    i = html.find("<script")
+    return html[:i] + inject + html[i:] if i >= 0 else html + inject
 
 
 def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> FastAPI:
@@ -138,6 +153,13 @@ def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> 
             engine.export_markdown(),
             media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="minutes.md"'},
+        )
+
+    @app.get("/api/snapshot.html")
+    async def snapshot_html():
+        return HTMLResponse(
+            build_snapshot(engine),
+            headers={"Content-Disposition": 'attachment; filename="graphic-recording.html"'},
         )
 
     @app.get("/api/final.md")

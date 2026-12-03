@@ -43,6 +43,7 @@ def main():
     p.add_argument("--board-every", type=float, default=60.0, help="会議時間で何秒ごとにボード更新するか")
     p.add_argument("--copilot-every", type=float, default=120.0)
     p.add_argument("--context")
+    p.add_argument("--kb")
     p.add_argument("--mode", default="general")
     p.add_argument("--out", default="out")
     p.add_argument("--final", action="store_true", help="LLMで清書した議事録 minutes_final.md も作る")
@@ -53,6 +54,11 @@ def main():
     engine = Engine(llm, EngineConfig(log_dir=str(out), board_min_chars=1, board_max_chars=3500, mode=a.mode))
     if a.context:
         engine.context = Path(a.context).read_text(encoding="utf-8")
+    if a.kb:
+        from server.kb import KnowledgeBase
+
+        engine.kb = KnowledgeBase()
+        engine.kb.load_dir(a.kb)
     items = parse_replay(a.transcript)
     t0 = time.time()
     asyncio.run(process(engine, items, a.board_every, a.copilot_every))
@@ -64,6 +70,9 @@ def main():
     for t in st["topics"]:
         print(f"  {t['icon']} [{int(t['start'])//60:02d}:{int(t['start'])%60:02d}] {t['title']} — {t['summary'][:50]}")
     print(f"決定 {len(st['decisions'])} / TODO {len(st['actions'])} / 懸念 {len(st['concerns'])} / 問い {len(st['questions'])}")
+    from server.app import build_snapshot
+
+    (engine.log_path / "graphic-recording.html").write_text(build_snapshot(engine), encoding="utf-8")
     (engine.log_path / "state.json").write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
