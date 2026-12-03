@@ -44,7 +44,7 @@ ollama pull qwen3:8b
 
 ### 3. このツールを入れる
 ```
-git clone https://github.com/matsui-cpu/matsui-cpu.github.io.git
+git clone -b claude/meeting-transcription-graphic-recording-zepb35 https://github.com/matsui-cpu/matsui-cpu.github.io.git
 cd matsui-cpu.github.io/meeting-copilot
 ```
 - **Windows**：`setup.bat` をダブルクリック → 以後は `start.bat`

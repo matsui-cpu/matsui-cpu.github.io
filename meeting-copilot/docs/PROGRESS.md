@@ -47,7 +47,7 @@
 - ⚠ 実マイク/ループバック録音・Windowsライブキャプション取込・mlx-whisper は実機未確認（コードはライブラリのソースを確認して実装）
 
 ## PCでの最初の確認手順（15分）
-1. `git clone` → `meeting-copilot/setup.bat`（Mac: `./setup.sh`）、Ollama を入れて `ollama pull qwen3:8b`
+1. `git clone -b claude/meeting-transcription-graphic-recording-zepb35 https://github.com/matsui-cpu/matsui-cpu.github.io.git` → `meeting-copilot/setup.bat`（Mac: `./setup.sh`）、Ollama を入れて `ollama pull qwen3:8b`
 2. `demo.bat`（Mac: `./demo.sh`）→ サンプル商談の再生でボードとコパイロットが埋まるか（ここでLLMの品質と速度が分かる）
 3. `start.bat --mode sales --context my_context.md` で実際の会議（またはYouTube等の会議動画を再生）で試す
 4. 気になった点（見出しの粒度、グラレコの見た目、回答案の口調など）を教えてもらえれば `server/prompts.py` と `web/index.html` を調整
