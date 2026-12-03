@@ -56,6 +56,7 @@ python -m venv .venv
 .venv\Scripts\activate        # Mac/Linux: source .venv/bin/activate
 pip install -r requirements.txt -r requirements-asr.txt
 ```
+インストール後 `python doctor.py` で環境チェック（Ollama接続・LLMの応答速度・音声デバイス・GPU）。
 初回起動時に音声認識モデル（kotoba-whisper、約1.5GB）が自動ダウンロードされます。
 
 ### 4. 相手の声（PCの再生音）を録れるようにする
@@ -113,6 +114,7 @@ python run.py --title "A社 要件ヒアリング" --context my_context.md
 ## ファイル構成
 ```
 run.py              起動（ライブ）
+doctor.py           動作環境チェック
 offline.py          会議後の一括処理
 server/engine.py    状態管理・差分更新・階層要約・ループ
 server/prompts.py   LLMプロンプトとJSONスキーマ（ここを編集すれば出力の型を変えられる）

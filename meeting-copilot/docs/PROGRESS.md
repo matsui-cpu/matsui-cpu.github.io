@@ -23,8 +23,21 @@
   - 出力: 議事録Markdown、LLM清書議事録、グラレコ1枚HTML、ログ自動保存
 - `offline.py` 会議後にテキスト/ログから一括でボード・議事録・グラレコHTMLを生成
 - `web/index.html` グラレコボード＋コパイロット画面（オフライン動作、スマホ表示対応、`?demo=1` でデモ）
-- テスト 12件（ルール/モックOllama/WebSocket結合/不正なLLM出力/エコー除去/資料検索/スナップショット/ASRキュー）
+- テスト 15件（Slackモック含む、ルール/モックOllama/WebSocket結合/不正なLLM出力/エコー除去/資料検索/スナップショット/ASRキュー）
 - ドキュメント: `README.md`（導入）、`docs/GUIDE.md`（ユースケース別の使い方・会議前情報テンプレ・まとめ方の型・トラブルシュート）、`docs/RESEARCH.md`（技術調査）、`docs/SPEC.md`（内部仕様）
+
+## 追加：Slack を随時まとめ続ける（同じくClaude使用量ゼロ）
+- `python run.py --slack general,proj-x`（Windows: `slack.bat general,proj-x`）→ 45秒毎に新着・スレッド返信を取得し、同じグラレコボードに反映し続ける
+- `--mode chat`（自動）：自分宛のメンション・依頼・質問を最優先に「いま対応すべきこと」と**そのまま投稿できる返信案**
+- 日次ダイジェスト：`slack_export.py` → `offline.py --mode chat --final`（タスクスケジューラで毎朝実行可）
+- 必要なもの：Slackアプリの User Token（読み取りスコープのみ）を `.slack_token` に保存。手順は `docs/SLACK.md`（管理者承認が要る場合あり）
+- 検証：モックSlack APIで差分取得・スレッド返信・メンション名前解決・画面表示まで確認。**実際のSlackへの接続は未確認**（この環境から slack.com に出られないため）
+
+## 品質確認
+- 独立したコードレビュー（P0〜P2の指摘を修正：LLMの崩れた出力でループが止まる問題、ループバックがマイクを掴む問題、LLM待ちで回答案が遅れる問題 など）
+- READMEどおりに新規環境で導入するQA（エラーメッセージ・入力チェック・.bat/.shの堅牢化を修正）
+- `python doctor.py` で PC の環境（Ollama・モデル・LLM速度・音声デバイス・GPU・Slackトークン）を一発確認
+- 自動テスト 15件
 
 ## 検証できたこと / できていないこと
 - ✅ サーバ・画面・WebSocket・リプレイ・ルールベース解析・資料検索・スナップショット：このクラウド環境で動作確認（スクリーンショット: `docs/screenshot-board.png`）

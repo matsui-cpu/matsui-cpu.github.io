@@ -98,7 +98,8 @@ class LLM:
                 r.read()
             return True, "ok"
         except Exception as e:  # pragma: no cover - network
-            return False, f"LLMサーバに接続できません: {e}"
+            hint = "Ollamaアプリを起動（または `ollama serve`）" if self.cfg.backend == "ollama" else "LM Studio等のサーバを起動"
+            return False, f"LLMサーバに接続できません: {e} → {hint}"
 
     def chat_json(self, system: str, user: str, schema: dict | None = None, max_tokens: int = 1500) -> dict:
         t0 = time.time()
