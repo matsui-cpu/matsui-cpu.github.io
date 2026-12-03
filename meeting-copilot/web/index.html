@@ -750,12 +750,13 @@ function renderStatus() {
   set('chConn', conn, demo.on ? 'デモモード' : conn === 'on' ? '接続中' : conn === 'loading' ? '接続中…' : '未接続（再接続します）');
   const A = { off: '停止', loading: '準備中…', on: '認識中', error: 'エラー' };
   const asr = A[ST.asr] ? ST.asr : 'off';
-  set('chAsr', asr, 'ASR: ' + A[asr], str(ST.asr_detail));
+  const INP = { slack: ['Slack', '💬 Slack監視'], livecaptions: ['字幕取込', '💬 ライブキャプション取込'] }[ST.input] || ['ASR', '🎤 マイク文字起こし'];
+  set('chAsr', asr, INP[0] + ': ' + A[asr], str(ST.asr_detail));
   const llm = str(ST.llm);
   set('chLlm', !llm ? 'off' : llm === 'error' ? 'error' : 'on', 'LLM: ' + (!llm ? '—' : llm === 'rules' ? 'ルールベース' : llm === 'error' ? 'エラー' : llm.replace(/^ollama:/, '')), str(ST.llm_detail) || llm);
   $('chBusy').classList.toggle('on', !!ST.busy);
   const b = $('btnAsr'), run = asr === 'on' || asr === 'loading';
-  b.textContent = run ? '⏹ マイク文字起こし停止' : '🎤 マイク文字起こし開始';
+  b.textContent = run ? '⏹ ' + INP[1].slice(2).trim() + ' 停止' : INP[1] + ' 開始';
   b.classList.toggle('on', run); b.classList.toggle('pri', !run); b.dataset.run = run ? '1' : '';
 }
 

@@ -176,6 +176,7 @@ def main():
 
     from server.app import create_app
 
+    engine.status["input"] = "replay" if a.replay else a.asr
     app = create_app(engine, asr_factory, replay)
     import uvicorn
 
