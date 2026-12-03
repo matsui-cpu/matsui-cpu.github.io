@@ -94,6 +94,8 @@ class Engine:
         self.copilot_cursor = 0
         self.kw = Counter()
         self._ids = Counter()
+        self._theme_auto = True     # テーマ・全体要約をルールで埋めてよいか（LLMが作ったら False）
+        self._summary_auto = True
         self.state = {
             "meeting": {"title": self.cfg.title, "mode": profiles.get(self.cfg.mode)["name"], "theme": "", "summary": "", "started_at": now, "elapsed": 0.0, "mood": ""},
             "topics": [],
@@ -292,8 +294,10 @@ class Engine:
             lines.append("終了トピック:\n" + "\n".join(f"- [{_fmt_t(t['start'])}] {t['title']}: {t['summary']}" for t in closed[-8:]))
         at = self.active_topic
         if at:
+            dur = max(0.0, (new_segs[0]["t"] if new_segs else at["end"]) - at["start"])
             lines.append(
-                f"現在のトピック: {at['title']} ({at['icon']})\n要約: {at['summary']}\n要点:\n" + "\n".join(f"- {p}" for p in at["points"])
+                f"現在のトピック: {at['title']} ({at['icon']}) — {_fmt_t(at['start'])}開始・{int(dur // 60)}分経過\n要約: {at['summary']}\n要点:\n"
+                + "\n".join(f"- {p}" for p in at["points"])
             )
         else:
             lines.append("現在のトピック: なし（最初のトピックを action=new で作成）")
@@ -381,6 +385,16 @@ class Engine:
                 continue
             at = self.active_topic
             pts = [_txt(p)[:80] for p in _lst(u.get("points")) if _txt(p)]
+            # 「update」なのに見出しが別の話題に変わっている＝話題転換（大きいモデルほど new を出さず見出しを書き換えがち。
+            # 2026-12-03 実機: qwen3:30b-a3b で20分間ずっと島が1つのまま中身が入れ替わった）
+            if (
+                u.get("action") != "new"
+                and at is not None
+                and u.get("title")
+                and t1 - at["start"] >= 180
+                and not _similar(at["title"], str(u["title"]), 0.5)
+            ):
+                u = {**u, "action": "new"}
             if u.get("action") == "new" or at is None:
                 # 直前とほぼ同じ見出しなら新規にしない
                 if at is not None and _similar(at["title"], u.get("title", ""), 0.85):
@@ -469,14 +483,19 @@ class Engine:
             if w:
                 self.kw[w] += 1
         st["keywords"] = [{"word": w, "count": c} for w, c in self.kw.most_common(30)]
-        # 全体要約がまだ無い（ルールベース等）場合は島の見出しから作る
-        if not d.get("theme") and self.kw:
+        # 全体要約がまだ無い（ルールベース等）場合は島の見出しから作る。
+        # LLMが一度作ったテーマ・要約は、途中でルールに切り替わっても上書きしない。
+        if d.get("theme"):
+            self._theme_auto = False
+        elif self._theme_auto and self.kw:
             top = [w for w, _ in self.kw.most_common(6) if not re.match(r"^\d", w)][:2]
             if top:
                 m["theme"] = "・".join(top)
         if not m["theme"] and st["topics"]:
             m["theme"] = st["topics"][0]["title"]
-        if not d.get("summary") and st["topics"]:
+        if d.get("summary"):
+            self._summary_auto = False
+        elif self._summary_auto and st["topics"]:
             m["summary"] = " → ".join(t["title"] for t in st["topics"][-12:])
 
     # -------------------------------------------------------- copilot update

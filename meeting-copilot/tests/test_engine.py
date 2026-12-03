@@ -190,3 +190,34 @@ def test_asr_pipeline_with_fake_model():
         a._enqueue((np.zeros(SR * 2, dtype=np.float32), i, i + 2, "相手", "loopback"))
     assert a.q.qsize() == 20 and any("追いついていません" in d for _, d in status)
     a._enqueue((np.zeros(SR // 2, dtype=np.float32), 30, 30.5, "相手", "loopback"))
+
+
+def test_llm_summary_not_overwritten_by_rule_fallback(tmp_path):
+    """LLMが作ったテーマ・全体要約は、途中の1回がルール代替になっても羅列で上書きされない（2026-12-03 実機）。"""
+    from server import rules
+
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    segs = [e.add_segment(t, s, "test") for s, t in LINES[:4]]
+    e.apply_board_delta(
+        {"theme": "在庫管理の刷新", "summary": "棚卸しに3日かかる課題と予算を確認した。", "topic_updates": [{"action": "new", "title": "現状の課題", "icon": "⚠️", "summary": "棚卸しに3日", "points": ["棚卸しに3日"]}]},
+        segs,
+    )
+    segs2 = [e.add_segment(t, s, "test") for s, t in LINES[4:]]
+    e.apply_board_delta(rules.board_delta(segs2, e.active_topic), segs2)
+    m = e.snapshot()["meeting"]
+    assert m["theme"] == "在庫管理の刷新"
+    assert m["summary"] == "棚卸しに3日かかる課題と予算を確認した。"
+
+
+def test_update_with_different_title_starts_new_topic(tmp_path):
+    """LLMが action=update のまま見出しを別の話題に書き換えたら、3分以上続いた島は閉じて新しい島にする。"""
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    s1 = [e.add_segment("月末の集計に3日かかっています。", "相手", "test", t=10)]
+    e.apply_board_delta({"topic_updates": [{"action": "new", "title": "現行業務の課題", "icon": "⚠️", "summary": "集計に3日", "points": ["集計に3日"]}]}, s1)
+    s2 = [e.add_segment("現行の業務の課題をもう少し詳しく。", "自分", "test", t=60)]
+    e.apply_board_delta({"topic_updates": [{"action": "update", "title": "現行業務の課題と原因", "icon": "⚠️", "summary": "集計に3日", "points": ["二重入力"]}]}, s2)
+    assert len(e.state["topics"]) == 1, "似た見出しへの更新は同じ島"
+    s3 = [e.add_segment("承認ルートは金額で分岐できますか？", "相手", "test", t=400)]
+    e.apply_board_delta({"topic_updates": [{"action": "update", "title": "承認ルート設定", "icon": "✅", "summary": "金額で分岐", "points": ["金額で分岐"]}]}, s3)
+    assert [t["title"] for t in e.state["topics"]] == ["現行業務の課題と原因", "承認ルート設定"]
+    assert e.state["topics"][0]["status"] == "closed"

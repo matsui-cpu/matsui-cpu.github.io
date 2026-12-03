@@ -107,6 +107,7 @@ class Segmenter:
         self.np = np
         self.cfg = cfg
         self.floor = 0.003
+        self.recent: list[float] = []   # 直近約6秒のブロック音量
         self.buf: list = []
         self.in_speech = False
         self.silence = 0
@@ -115,9 +116,19 @@ class Segmenter:
     def feed(self, block, t: float):
         np = self.np
         rms = float(np.sqrt(np.mean(block * block)) + 1e-9)
-        # ノイズフロアは発話中も緩やかに追従（一定ノイズ下で15秒チャンクが続くのを防ぐ）
-        rate = 0.05 if not self.in_speech else 0.005
-        self.floor = (1 - rate) * self.floor + rate * min(rms, self.floor * 2 + 1e-4)
+        # ノイズフロア = 直近約6秒の最小音量に追従する。
+        # 発話には必ず息継ぎ・語間の小さい区間があるので最小値は雑音の大きさになる。
+        # 下がる時はすぐ、上がる時はゆっくり（一定ノイズ下では数秒で追いつき15秒チャンクが続かない）。
+        # 旧実装は発話中にフロアが少しずつ上がり、話し続けると数分で発話を拾えなくなっていた（2026-12-03 実機）。
+        win = max(4, int(6.0 * SR / max(1, len(block))))
+        self.recent.append(rms)
+        if len(self.recent) > win:
+            del self.recent[: len(self.recent) - win]
+        target = min(self.recent)
+        if target < self.floor:
+            self.floor = target
+        else:
+            self.floor += 0.05 * (target - self.floor)
         is_voice = rms > max(self.floor * self.cfg.energy_ratio, 0.0015)
         out = None
         if is_voice:

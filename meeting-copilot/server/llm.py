@@ -74,6 +74,8 @@ class LLM:
         self.calls = 0
         self.last_latency = 0.0
         self._no_think = False  # think パラメータ非対応モデルなら以後送らない
+        self.last_meta: dict = {}
+        self.last_text = ""
 
     @property
     def label(self) -> str:
@@ -126,6 +128,13 @@ class LLM:
                 else:
                     raise
             text = res.get("message", {}).get("content", "")
+            self.last_meta = {
+                "done_reason": res.get("done_reason", ""),
+                "out_tokens": res.get("eval_count", 0),
+                "in_tokens": res.get("prompt_eval_count", 0),
+                "tok_s": round(res.get("eval_count", 0) / max(1e-9, res.get("eval_duration", 0) / 1e9), 1) if res.get("eval_duration") else 0,
+            }
+            self.last_text = text
         elif cfg.backend == "openai":
             payload = {
                 "model": cfg.model,
