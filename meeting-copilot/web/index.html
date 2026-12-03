@@ -198,6 +198,11 @@ button{cursor:pointer}
 .cap{display:flex;gap:7px;align-items:baseline;margin:1px 0}
 .cap time{font-size:11px;color:var(--soft);flex:none;width:42px;text-align:right;font-family:ui-monospace,monospace}
 .cap b{flex:none;font-size:12px;padding:0 8px;border-radius:9px;border:1.5px solid var(--ink);background:var(--sc)}
+.cpin{margin-left:auto;flex:none;display:flex;gap:2px;opacity:0;transition:opacity .15s}
+.cap:hover .cpin,.cap:focus-within .cpin{opacity:1}
+.cpin button{font:inherit;font-size:12px;line-height:1;padding:2px 5px;border:1.5px solid var(--ink);border-radius:6px;background:#fff;cursor:pointer}
+.cpin button:hover{background:#fff3a8}
+body.snapshot .cpin{display:none}
 .cap.part{color:#9a918a;font-style:italic}.cap.part b{background:#e6e1d8;border-color:#9a918a}
 .capnone{color:var(--soft);font-size:13px}
 #ctl{display:flex;flex-direction:column;gap:7px;justify-content:center}
@@ -717,7 +722,15 @@ function tickAgo() {
 function renderCaps() {
   const box = $('caps'); clear(box);
   const last = segs.slice(-8);
-  for (const s of last) box.append(h('div', { class: 'cap' }, h('time', { text: fmtT(s.t) }), h('b', { text: str(s.speaker) || '？', style: { '--sc': spkColor(s.speaker) } }), h('span', { text: str(s.text) })));
+  for (const s of last) {
+    const pins = h('span', { class: 'cpin' });
+    for (const [kind, ic, lb] of [['decision', '★', '決定'], ['action', '☑', 'TODO'], ['concern', '⚠', '懸念'], ['question', '？', '問い']]) {
+      const b = h('button', { type: 'button', text: ic, title: lb + 'として付箋にする', 'aria-label': lb + 'として付箋にする' });
+      b.addEventListener('click', () => { if (send({ type: 'pin', kind, text: str(s.text) })) toast(lb + 'に追加しました'); });
+      pins.append(b);
+    }
+    box.append(h('div', { class: 'cap' }, h('time', { text: fmtT(s.t) }), h('b', { text: str(s.speaker) || '？', style: { '--sc': spkColor(s.speaker) } }), h('span', { text: str(s.text) }), pins));
+  }
   for (const p of [partial, localPartial]) if (p && p.text) box.append(h('div', { class: 'cap part' }, h('time', { text: '…' }), h('b', { text: str(p.speaker) || '…' }), h('span', { text: str(p.text) })));
   if (!box.firstChild) box.append(h('div', { class: 'capnone', text: '🎧 ライブ字幕：発言がここに流れます' }));
   box.scrollTop = box.scrollHeight;
