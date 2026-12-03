@@ -53,6 +53,9 @@ def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> 
     def asr_status(state: str, detail: str):
         loop.call_soon_threadsafe(lambda: engine.set_status(asr=state, asr_detail=detail))
 
+    def asr_partial(text, speaker):
+        loop.call_soon_threadsafe(lambda: engine.broadcast({"type": "partial", "text": text, "speaker": speaker}))
+
     def asr_segment(text, speaker, source, ts, te):
         loop.call_soon_threadsafe(lambda: engine.add_segment(text, speaker, source, ts, te))
 
@@ -65,7 +68,7 @@ def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> 
         if holder["asr"] is not None:
             return
         try:
-            a = asr_factory(asr_segment, asr_status)
+            a = asr_factory(asr_segment, asr_status, asr_partial)
         except Exception as e:  # noqa: BLE001
             engine.set_status(asr="error", asr_detail=str(e))
             return
@@ -119,6 +122,15 @@ def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> 
             engine.export_markdown(),
             media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="minutes.md"'},
+        )
+
+    @app.get("/api/final.md")
+    async def final_md():
+        md = await engine.final_minutes()
+        return PlainTextResponse(
+            md,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="minutes_final.md"'},
         )
 
     @app.websocket("/ws")

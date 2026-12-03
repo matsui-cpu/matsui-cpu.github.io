@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import prompts, rules
+from . import profiles, prompts, rules
 from .llm import LLM, LLMError
 
 MAX_TRANSCRIPT_IN_STATE = 300
@@ -26,6 +26,7 @@ class EngineConfig:
     copilot_window: float = 90.0      # 秒: コパイロットに渡す直近の範囲
     log_dir: str = "logs"
     title: str = "会議"
+    mode: str = "general"           # server/profiles.py の会議タイプ
 
 
 def _norm(s: str) -> str:
@@ -73,7 +74,7 @@ class Engine:
         self.kw = Counter()
         self._ids = Counter()
         self.state = {
-            "meeting": {"title": self.cfg.title, "theme": "", "summary": "", "started_at": now, "elapsed": 0.0, "mood": ""},
+            "meeting": {"title": self.cfg.title, "mode": profiles.get(self.cfg.mode)["name"], "theme": "", "summary": "", "started_at": now, "elapsed": 0.0, "mood": ""},
             "topics": [],
             "decisions": [],
             "actions": [],
@@ -213,6 +214,20 @@ class Engine:
             if has_new and (since >= self.cfg.copilot_interval or (forced and since >= 4)):
                 await self.update_copilot()
 
+    # ---------------------------------------------------------- profiles
+    @property
+    def profile(self) -> dict:
+        return profiles.get(self.cfg.mode)
+
+    def _board_system(self) -> str:
+        extra = self.profile.get("board")
+        return prompts.BOARD_SYSTEM + (f"\n会議タイプ: {self.profile['name']}。{extra}\n" if extra else "")
+
+    def _copilot_system(self) -> str:
+        p = self.profile
+        checks = "、".join(c[0] for c in p["checklist"])
+        return prompts.COPILOT_SYSTEM + f"\n会議タイプ: {p['name']}\n着眼点: {p['copilot']}\nmissing は特に次の観点で判断: {checks}\n"
+
     # ---------------------------------------------------------- board update
     def _board_prompt(self, new_segs: list[dict]) -> str:
         st = self.state
@@ -267,7 +282,7 @@ class Engine:
                     self.set_status(busy=True)
                     try:
                         delta = await asyncio.to_thread(
-                            self.llm.chat_json, prompts.BOARD_SYSTEM, self._board_prompt(new_segs), prompts.BOARD_SCHEMA, 1800
+                            self.llm.chat_json, self._board_system(), self._board_prompt(new_segs), prompts.BOARD_SCHEMA, 1800
                         )
                         self.set_status(llm_detail=f"board {self.llm.last_latency:.1f}s")
                     except (LLMError, Exception) as e:  # noqa: BLE001
@@ -429,7 +444,7 @@ class Engine:
                 self.set_status(busy=True)
                 try:
                     out = await asyncio.to_thread(
-                        self.llm.chat_json, prompts.COPILOT_SYSTEM, self._copilot_prompt(recent), prompts.COPILOT_SCHEMA, 900
+                        self.llm.chat_json, self._copilot_system(), self._copilot_prompt(recent), prompts.COPILOT_SCHEMA, 900
                     )
                     self.set_status(llm_detail=f"copilot {self.llm.last_latency:.1f}s")
                 except (LLMError, Exception) as e:  # noqa: BLE001
@@ -439,7 +454,7 @@ class Engine:
                     self.set_status(busy=False)
             if out is None:
                 all_text = self.context + "\n" + "\n".join(s["text"] for s in self.segments[-400:])
-                out = rules.copilot(recent, all_text, self.context)
+                out = rules.copilot(recent, all_text, self.context, self.profile["checklist"])
             cp = self.state["copilot"]
             cp["updated_at"] = time.time()
             cp["focus"] = str(out.get("focus", ""))[:160]
@@ -513,6 +528,41 @@ class Engine:
         out += ["", "## 文字起こし"]
         out += [f"- [{_fmt_t(s['t'])}] {s['speaker'] or '?'}: {s['text']}" for s in self.segments]
         return "\n".join(out) + "\n"
+
+    async def final_minutes(self) -> str:
+        """LLMで清書した議事録。ボード状態（要約済み）から作るので会議が長くても入力は一定量。"""
+        base = self.export_markdown()
+        if not await self._llm_ready():
+            return base
+        st = self.snapshot()
+        compact = {
+            "title": st["meeting"]["title"], "theme": st["meeting"]["theme"], "summary": st["meeting"]["summary"],
+            "topics": [{"title": t["title"], "time": f"{_fmt_t(t['start'])}-{_fmt_t(t['end'])}", "summary": t["summary"], "points": t["points"]} for t in st["topics"]],
+            "decisions": [d["text"] for d in st["decisions"]],
+            "actions": [{"text": a["text"], "owner": a.get("owner", ""), "due": a.get("due", "")} for a in st["actions"]],
+            "concerns": [c["text"] for c in st["concerns"]],
+            "open_questions": [q["text"] for q in st["questions"] if not q["answered"]],
+        }
+        user = (("## 会議前情報\n" + self.context[:1500] + "\n\n") if self.context else "") + "## 会議ボード\n" + json.dumps(compact, ensure_ascii=False)
+        self.set_status(busy=True)
+        try:
+            out = await asyncio.to_thread(self.llm.chat_json, prompts.FINAL_SYSTEM, user, prompts.FINAL_SCHEMA, 3000)
+            md = str(out.get("markdown", "")).strip()
+        except Exception as e:  # noqa: BLE001
+            self.set_status(llm_detail=f"清書失敗: {e}"[:200])
+            return base
+        finally:
+            self.set_status(busy=False)
+        if not md:
+            return base
+        transcript = base[base.find("## 文字起こし"):] if "## 文字起こし" in base else ""
+        md = md + "\n\n" + transcript
+        try:
+            self._ensure_log()
+            (self.log_path / "minutes_final.md").write_text(md, encoding="utf-8")
+        except OSError:
+            pass
+        return md
 
     # --------------------------------------------------------------- persist
     def _ensure_log(self):

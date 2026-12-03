@@ -22,6 +22,8 @@ Chrome音声認識 ┘   (kotoba-whisper)   └─ 議事録・ログ保存 (log
   話題は「12フェーズ固定」ではなく **話題が変わったら島が増える** 方式。古い島は自動で折りたたみ、全体要約は島の要約から作り直す（階層要約）。
 - **話者の区別**：マイク＝自分、PCの再生音（Zoom/Teams/Meetの相手の声）＝相手 として別々に録るので、話者分離AIなしで「誰が言ったか」が分かる。
 
+> 使い方の詳細・ユースケース別のコツ・会議前情報テンプレート・トラブルシュートは **[docs/GUIDE.md](docs/GUIDE.md)**、技術調査は [docs/RESEARCH.md](docs/RESEARCH.md)。
+
 ## セットアップ（初回のみ）
 
 ### 1. Python 3.10〜3.12 をインストール
@@ -68,13 +70,15 @@ python run.py --title "A社 要件ヒアリング" --context my_context.md
 
 | やりたいこと | コマンド |
 |---|---|
+| 会議タイプを指定（コパイロットの着眼点と不足情報チェックが変わる） | `--mode sales`（営業/BANT）`internal`（定例）`1on1` `interview`（STAR）`brainstorm` `support`（クレーム）`decision`（DACI） |
+| GPUなしPCで文字起こし（Windows 11） | `--asr livecaptions`（OS標準ライブキャプションを取込、`pip install uiautomation`） |
 | まず動きを見る（録音なしデモ） | `python run.py --replay samples/sales_meeting.txt --speed 20 --context samples/context_sample.md` |
 | LLMなしで試す | `python run.py --llm none` |
 | 文字起こしはChromeに任せる（GPU無しPC向け） | `python run.py --no-asr` → 画面の「ブラウザ音声認識」 |
 | 精度より速度（CPUのみ） | `--asr-model small` または `--asr-model large-v3-turbo --compute-type int8` |
 | 固有名詞を認識させたい | `--hotwords "株式会社〇〇 SAP kintone 稟議"` |
 | LM Studio / llama.cpp を使う | `--llm openai --llm-url http://localhost:1234 --llm-model <モデル名>` |
-| 会議後にテキストから一括整理 | `python offline.py logs/日時/transcript.jsonl --llm-model qwen3:14b` |
+| 会議後にテキストから一括整理＋清書 | `python offline.py logs/日時/transcript.jsonl --llm-model qwen3:14b --final` |
 | 自分の声を録らない | `--mic none` ／ 相手の声を録らない `--loopback none` |
 
 ### 会議前情報（`--context`、`my_context.md` を置けば start で自動読込、または画面の「会議前情報」ボタン）
@@ -88,7 +92,7 @@ python run.py --title "A社 要件ヒアリング" --context my_context.md
 - 各島に★決定・TODO・⚠懸念・？問いの数。下段に決定スタンプ／TODO付箋（チェック可）／懸念／未解決の問い。各欄の＋で手動追加
 - 右：コパイロット（回答案はクリックでコピー）
 - 下：ライブ字幕、手入力欄、ブラウザ音声認識
-- 「議事録DL」で Markdown、「印刷」でボードを PDF 化。ログは `logs/日時/`（transcript.jsonl, state.json, minutes.md）に自動保存
+- 「議事録DL」で Markdown、「✨清書議事録」でローカルLLMが整えた議事録、「印刷」でボードを PDF 化。ログは `logs/日時/`（transcript.jsonl, state.json, minutes.md）に自動保存
 
 ## 精度・速度のチューニング
 - 文字起こしが遅い：`--asr-model large-v3-turbo` か `small`、GPUがあれば自動でCUDA使用
@@ -104,6 +108,8 @@ server/engine.py    状態管理・差分更新・階層要約・ループ
 server/prompts.py   LLMプロンプトとJSONスキーマ（ここを編集すれば出力の型を変えられる）
 server/rules.py     LLMなし時のルールベース解析
 server/asr.py       録音（マイク/ループバック）+ VAD + faster-whisper
+server/livecaptions.py  Windows 11 ライブキャプション取込
+server/profiles.py  会議タイプ別の着眼点・チェックリスト
 server/llm.py       Ollama / OpenAI互換クライアント
 web/index.html      グラレコボード画面（単一HTML・オフライン可）
 docs/               仕様・調査メモ・スクリーンショット

@@ -28,6 +28,7 @@ def main():
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--title", default="会議")
+    p.add_argument("--mode", default="general", help="会議タイプ: general/sales/internal/1on1/interview/brainstorm/support/decision")
     p.add_argument("--context", help="会議前情報のテキスト/Markdownファイル（目的・自分の立場・相手・想定論点・NG事項）")
     # LLM
     p.add_argument("--llm", default="ollama", choices=["ollama", "openai", "none"])
@@ -37,7 +38,9 @@ def main():
     p.add_argument("--board-interval", type=float, default=30.0, help="ボード更新間隔(秒)")
     p.add_argument("--copilot-interval", type=float, default=15.0, help="コパイロット更新間隔(秒)")
     # ASR
-    p.add_argument("--no-asr", action="store_true", help="PC内の音声認識を使わない")
+    p.add_argument("--no-asr", action="store_true", help="PC内の音声認識を使わない（= --asr none）")
+    p.add_argument("--asr", default="whisper", choices=["whisper", "livecaptions", "none"],
+                   help="whisper=faster-whisper(マイク+PC音声) / livecaptions=Windows11ライブキャプション取込")
     p.add_argument("--no-autostart", action="store_true", help="起動時に録音を開始しない（画面のボタンで開始）")
     p.add_argument("--asr-model", default="kotoba-tech/kotoba-whisper-v2.0-faster")
     p.add_argument("--asr-device", default="auto")
@@ -63,7 +66,7 @@ def main():
 
     url = a.llm_url or ("http://localhost:11434" if a.llm == "ollama" else "http://localhost:1234")
     llm = LLM(LLMConfig(backend=a.llm, base_url=url, model=a.llm_model, num_ctx=a.num_ctx))
-    engine = Engine(llm, EngineConfig(board_interval=a.board_interval, copilot_interval=a.copilot_interval, title=a.title))
+    engine = Engine(llm, EngineConfig(board_interval=a.board_interval, copilot_interval=a.copilot_interval, title=a.title, mode=a.mode))
     if a.context:
         engine.context = Path(a.context).read_text(encoding="utf-8")
 
@@ -79,7 +82,16 @@ def main():
         engine.cfg.copilot_interval = max(1.0, a.copilot_interval / sp)
 
     asr_factory = None
-    if not a.no_asr and not a.replay:
+    if a.no_asr:
+        a.asr = "none"
+    if a.asr == "livecaptions" and not a.replay:
+        from server.livecaptions import LiveCaptionsSource
+
+        def asr_factory(on_segment, on_status, on_partial=None):
+            return LiveCaptionsSource(on_segment, on_status, speaker=a.them, on_partial=on_partial)
+
+        asr_factory.autostart = not a.no_autostart
+    elif a.asr == "whisper" and not a.replay:
         from server.asr import ASR, ASRConfig
 
         cfg = ASRConfig(
@@ -94,7 +106,7 @@ def main():
             initial_prompt=a.hotwords,
         )
 
-        def asr_factory(on_segment, on_status):
+        def asr_factory(on_segment, on_status, on_partial=None):
             return ASR(cfg, on_segment, on_status)
 
         asr_factory.autostart = not a.no_autostart
@@ -105,7 +117,7 @@ def main():
     import uvicorn
 
     target = f"http://{a.host}:{a.port}/"
-    print(f"\n  Meeting Copilot: {target}\n  LLM: {llm.label}   ASR: {'off' if asr_factory is None else a.asr_model}\n")
+    print(f"\n  Meeting Copilot: {target}\n  LLM: {llm.label}   ASR: {'off' if asr_factory is None else (a.asr_model if a.asr == 'whisper' else a.asr)}\n")
     if not a.no_browser:
         try:
             webbrowser.open(target)

@@ -192,7 +192,7 @@ def board_delta(new_segments: list[dict], active_topic: dict | None) -> dict:
     }
 
 
-def copilot(recent: list[dict], all_text: str, context: str = "") -> dict:
+def copilot(recent: list[dict], all_text: str, context: str = "", checklist: list | None = None) -> dict:
     """直近発言から回答案・質問・懸念・不足情報をテンプレートで生成。"""
     others = [s for s in recent if s.get("speaker") not in ("自分", "me")]
     last_q = ""
@@ -220,15 +220,15 @@ def copilot(recent: list[dict], all_text: str, context: str = "") -> dict:
             {"text": f"{k}について、こちらからは〇〇をご提案できます。", "intent": "提案"},
         ]
     concerns = [_short(s["text"]) for s in recent if CONCERN_RE.search(s["text"])][-3:]
-    missing = [name for name, pat in MISSING_CHECKS if not re.search(pat, all_text)][:5]
+    missing = [name for name, pat in (checklist or MISSING_CHECKS) if not re.search(pat, all_text)][:6]
     ask = []
-    if "予算・金額" in missing:
+    if any(m.startswith("予算") for m in missing):
         ask.append("ご予算感（上限・確保状況）はどのくらいでしょうか？")
-    if "期限・スケジュール" in missing:
+    if any(m.startswith(("期限", "導入時期")) for m in missing):
         ask.append("いつまでに実現・判断が必要でしょうか？")
-    if "決裁者・承認フロー" in missing:
+    if any(m.startswith("決裁") for m in missing):
         ask.append("最終的なご判断はどなたが、どのような流れでされますか？")
-    if "目的・ゴール・成功基準" in missing:
+    if any(m.startswith("目的") for m in missing):
         ask.append("今回の取り組みで、何が達成できれば成功と言えますか？")
     if not ask:
         ask.append(f"{k}について、もう少し具体的に伺えますか？")

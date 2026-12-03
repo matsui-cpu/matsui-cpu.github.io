@@ -60,7 +60,9 @@ class MockOllama(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         MockOllama.calls.append(body)
         props = body["format"]["properties"]
-        if "topic_updates" in props:
+        if "markdown" in props:
+            out = {"markdown": "# 清書議事録\n## 決定事項\n- PoCで進める"}
+        elif "topic_updates" in props:
             out = {
                 "theme": "在庫管理システム刷新", "summary": "現状課題と予算・セキュリティを確認しPoCで合意。", "mood": "前向き",
                 "topic_updates": [
@@ -103,9 +105,30 @@ def test_ollama_engine(tmp_path):
     e.add_segment("PoCで進めることで合意です。", "相手", "test")
     asyncio.run(e.update_board())
     assert len(e.state["decisions"]) == 1
+    md = asyncio.run(e.final_minutes())
+    assert md.startswith("# 清書議事録") and "## 文字起こし" in md
     srv.shutdown()
 
 
 def test_extract_json():
     assert extract_json('```json\n{"a": 1,}\n```') == {"a": 1}
     assert extract_json('前置き {"a": [1,2]} 後書き') == {"a": [1, 2]}
+
+
+def test_profiles_change_checklist(tmp_path):
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path), mode="sales"))
+    st = run(e)
+    assert st["meeting"]["mode"].startswith("営業")
+    assert "競合・比較対象" in st["copilot"]["missing"]
+    assert "競合" in e._copilot_system()
+
+
+def test_livecaptions_differ():
+    from server.livecaptions import CaptionDiffer
+    d = CaptionDiffer()
+    new, part = d.feed("本日はよろしくお願いします。予算について")
+    assert new == ["本日はよろしくお願いします。"] and part == "予算について"
+    new, part = d.feed("本日はよろしくお願いします。予算については800万円です。次に")
+    assert new == ["予算については800万円です。"] and part == "次に"
+    new, _ = d.feed("予算については800万円です。次に")
+    assert new == []
