@@ -1,0 +1,111 @@
+"""LLMなし(ルール) と モックOllama の両方でエンジンを検証する。 python -m pytest tests -q"""
+import asyncio
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from server.engine import Engine, EngineConfig  # noqa: E402
+from server.llm import LLM, LLMConfig, extract_json  # noqa: E402
+
+LINES = [
+    ("相手", "本日はよろしくお願いします。まず現状の課題からお話しします。"),
+    ("相手", "今の在庫管理システムが古くて、月末の棚卸しに3日かかっています。"),
+    ("自分", "なるほど、手作業の部分が多いということですね。"),
+    ("相手", "予算は800万円くらいで考えていますが、それで足りますか？"),
+    ("自分", "要件次第ですが、まずは概算見積もりを来週金曜までにお送りします。"),
+    ("相手", "4月の稼働に間に合うかが一番の懸念です。"),
+    ("相手", "次にセキュリティの話をさせてください。クラウドでも大丈夫でしょうか？"),
+    ("自分", "はい、ISMS取得済みの環境で運用しています。"),
+    ("相手", "では、まずはPoCで進めましょう。"),
+]
+
+
+def run(engine):
+    async def go():
+        for spk, text in LINES:
+            engine.add_segment(text, spk, "test")
+        await engine.update_board()
+        await engine.update_copilot()
+        return engine.snapshot()
+    return asyncio.run(go())
+
+
+def test_rules_engine(tmp_path):
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    st = run(e)
+    assert st["topics"], "トピックが作られる"
+    assert len(st["topics"]) >= 2, "「次に」で話題転換"
+    assert any("PoC" in d["text"] for d in st["decisions"])
+    assert any("金曜" in a["due"] for a in st["actions"])
+    assert st["concerns"] and st["questions"]
+    assert st["copilot"]["replies"] and st["copilot"]["focus"]
+    md = e.export_markdown()
+    assert "決定事項" in md and "PoC" in md
+    assert (Path(e.log_path) / "minutes.md").exists()
+
+
+class MockOllama(BaseHTTPRequestHandler):
+    calls = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self._send({"models": [{"name": "qwen3:8b"}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        MockOllama.calls.append(body)
+        props = body["format"]["properties"]
+        if "topic_updates" in props:
+            out = {
+                "theme": "在庫管理システム刷新", "summary": "現状課題と予算・セキュリティを確認しPoCで合意。", "mood": "前向き",
+                "topic_updates": [
+                    {"action": "new", "title": "現状課題", "icon": "⚠️", "summary": "棚卸しに3日", "points": ["月末棚卸し3日"]},
+                    {"action": "new", "title": "セキュリティ", "icon": "🔒", "summary": "クラウド可否", "points": ["ISMS取得済"], "relation_label": "次に"},
+                ],
+                "new_decisions": ["PoCで進める"],
+                "new_actions": [{"text": "概算見積もり送付", "owner": "自分", "due": "来週金曜"}],
+                "new_concerns": [{"text": "4月稼働に間に合うか", "severity": "high"}],
+                "new_questions": [{"text": "予算800万円で足りるか", "asked_by": "相手"}],
+                "answered_question_ids": [], "keywords": ["在庫", "800万円", "PoC"],
+            }
+        else:
+            out = {"focus": "クラウドの安全性", "replies": [{"text": "ISMS取得済みです", "intent": "回答"}],
+                   "ask": ["必要な認証は？"], "anticipate": [{"q": "費用は？", "a": "概算で"}], "risks": ["納期"], "missing": ["決裁者"]}
+        # Qwen3風に think タグ付きで返しても解析できること
+        self._send({"message": {"content": "<think></think>" + json.dumps(out, ensure_ascii=False)}})
+
+    def _send(self, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_ollama_engine(tmp_path):
+    srv = HTTPServer(("127.0.0.1", 0), MockOllama)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}"
+    e = Engine(LLM(LLMConfig(backend="ollama", base_url=url, model="qwen3:8b")), EngineConfig(log_dir=str(tmp_path)))
+    st = run(e)
+    assert st["meeting"]["theme"] == "在庫管理システム刷新"
+    assert [t["title"] for t in st["topics"]] == ["現状課題", "セキュリティ"]
+    assert st["topics"][0]["status"] == "closed" and st["relations"][0]["label"] == "次に"
+    assert st["copilot"]["replies"][0]["text"] == "ISMS取得済みです"
+    assert MockOllama.calls[0]["think"] is False and MockOllama.calls[0]["format"]["type"] == "object"
+    # 2回目のボード更新では既出の決定が重複しない
+    e.add_segment("PoCで進めることで合意です。", "相手", "test")
+    asyncio.run(e.update_board())
+    assert len(e.state["decisions"]) == 1
+    srv.shutdown()
+
+
+def test_extract_json():
+    assert extract_json('```json\n{"a": 1,}\n```') == {"a": 1}
+    assert extract_json('前置き {"a": [1,2]} 後書き') == {"a": [1, 2]}

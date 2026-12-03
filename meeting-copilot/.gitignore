@@ -1,0 +1,8 @@
+logs/
+__pycache__/
+*.pyc
+.venv/
+context*.md
+my_context*.md
+out/
+!samples/context_sample.md
