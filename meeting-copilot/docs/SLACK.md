@@ -27,7 +27,7 @@ Slack Web API ──(45秒毎にポーリング・新着とスレッド返信だ
 
 ### ずっと監視してまとめ続ける
 ```
-python run.py --slack general,proj-x,営業チーム
+python run.py --slack general,proj-x,営業チーム      （Windows: slack.bat general,proj-x）
 ```
 - 起動時に過去24時間分（`--slack-since 48` で変更）を読み込み、その後 45秒毎（`--slack-poll 30`）に新着だけ取得
 - `--mode chat` が自動で適用：**自分宛のメンション・依頼・質問を最優先**に「いま対応すべきこと」と返信案を表示

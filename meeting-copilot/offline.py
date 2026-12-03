@@ -59,11 +59,19 @@ def main():
 
         engine.kb = KnowledgeBase()
         engine.kb.load_dir(a.kb)
+    if not Path(a.transcript).exists():
+        raise SystemExit(f"ファイルが見つかりません: {a.transcript}")
+    ok, why = llm.available()
+    if a.llm != "none" and not ok:
+        print(f"⚠ LLMが使えないためルールベースで処理します: {why}")
     items = parse_replay(a.transcript)
     t0 = time.time()
     asyncio.run(process(engine, items, a.board_every, a.copilot_every))
     if a.final:
-        asyncio.run(engine.final_minutes())
+        if not llm.available()[0]:
+            print("⚠ LLMが使えないため清書（minutes_final.md）はスキップしました: " + llm.available()[1])
+        else:
+            asyncio.run(engine.final_minutes())
     st = engine.snapshot()
     print(f"処理: {len(items)}発言 / {time.time()-t0:.1f}秒 / LLM呼出 {llm.calls}回 / 保存先 {engine.log_path}")
     print(f"テーマ: {st['meeting']['theme']}")

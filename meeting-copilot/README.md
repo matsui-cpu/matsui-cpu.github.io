@@ -28,7 +28,7 @@ Chrome音声認識 ┘   (kotoba-whisper)   └─ 議事録・ログ保存 (log
 
 ## セットアップ（初回のみ）
 
-### 1. Python 3.10〜3.12 をインストール
+### 1. Python 3.10 以上（3.12 推奨）をインストール
 https://www.python.org/ （Windowsは「Add python.exe to PATH」にチェック）
 
 ### 2. Ollama（ローカルLLM）をインストールしてモデルを取得

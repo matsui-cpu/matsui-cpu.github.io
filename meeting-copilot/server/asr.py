@@ -259,13 +259,8 @@ class ASR:
                     pass
 
     def _run(self):
-        try:
-            dev, ct = self._load()
-        except Exception as e:  # noqa: BLE001
-            hint = "pip install mlx-whisper" if self.cfg.model.startswith("mlx-community/") else "pip install -r requirements-asr.txt"
-            self.on_status("error", f"音声認識モデルを読み込めません: {e}  → {hint}")
-            return
-        caps = []
+        # 1) 先に録音デバイスを確認（モデルの大きなダウンロード前に分かるように）
+        devices, errors = [], []
         for name, label, src, lb in (
             (self.cfg.mic, self.cfg.mic_label, "mic", False),
             (self.cfg.loopback, self.cfg.loopback_label, "loopback", True),
@@ -275,17 +270,37 @@ class ASR:
             try:
                 mic = _find_mic(name, lb)
             except Exception as e:  # noqa: BLE001
-                self.on_status("error", f"{label}のデバイスが見つかりません({name or '既定'}): {e}")
+                errors.append(f"{label}({name or '既定'}): {type(e).__name__} {e}".strip())
                 continue
             if mic is None:  # macOS で --loopback 未指定
+                errors.append(f"{label}: macOSは --loopback \"BlackHole\" 等の指定が必要")
                 continue
+            devices.append((mic, label, src, name, lb))
+        if not devices:
+            self.on_status("error", "録音デバイスがありません: " + " / ".join(errors) + "（--list-devices で確認、または --asr livecaptions / --no-asr）")
+            return
+        # 2) モデル読込（未インストールとダウンロード失敗を区別）
+        try:
+            dev, ct = self._load()
+        except ImportError as e:
+            hint = "pip install mlx-whisper" if self.cfg.model.startswith("mlx-community/") else "pip install -r requirements-asr.txt"
+            self.on_status("error", f"音声認識ライブラリが未インストールです: {e} → {hint}")
+            return
+        except Exception as e:  # noqa: BLE001
+            self.on_status(
+                "error",
+                f"音声認識モデルを取得/読込できません: {type(e).__name__} {e} → ネットワーク(HuggingFace)接続を確認、"
+                "またはダウンロード済みモデルのフォルダを --asr-model に指定",
+            )
+            return
+        caps = []
+        for mic, label, src, name, lb in devices:
             t = threading.Thread(target=self._capture, args=(mic, label, src, name, lb), daemon=True)
             t.start()
             self.threads.append(t)
             caps.append(f"{label}={mic.name}")
-        if not caps:
-            self.on_status("error", "録音デバイスがありません（--list-devices で確認）")
-            return
+        if errors:
+            caps.append("⚠ " + " / ".join(errors))
         self.on_status("on", f"{self.cfg.model} ({dev}/{ct}) / " + ", ".join(caps))
         while not self.stop_ev.is_set():
             try:
