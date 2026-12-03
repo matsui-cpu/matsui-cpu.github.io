@@ -10,8 +10,10 @@
 """
 from __future__ import annotations
 
+import os
 import queue
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -68,15 +70,29 @@ def list_devices() -> str:
 
 
 def _find_mic(name: str | None, loopback: bool):
+    """録音デバイスを選ぶ。ループバックは必ず isloopback のデバイスから選ぶ
+    （ヘッドセット等でマイクとスピーカーが同名でもマイクを掴まないように）。"""
     import soundcard as sc
 
     if name is None:
         return None
     if loopback:
+        if sys.platform == "darwin":
+            # macOS はループバック非対応。BlackHole 等の仮想入力デバイスを名前で指定する
+            if name == "":
+                return None
+            return sc.get_microphone(id=name, include_loopback=False)
+        cands = [m for m in sc.all_microphones(include_loopback=True) if getattr(m, "isloopback", False)]
         if name == "":
             spk = sc.default_speaker()
-            return sc.get_microphone(id=str(spk.name), include_loopback=True)
-        return sc.get_microphone(id=name, include_loopback=True)
+            for m in cands:
+                if m.id == spk.id or m.name == spk.name:
+                    return m
+            raise RuntimeError(f"既定スピーカー({spk.name})のループバックが見つかりません")
+        for m in cands:
+            if name.lower() in m.name.lower():
+                return m
+        raise RuntimeError(f"ループバックデバイス '{name}' が見つかりません")
     if name == "":
         return sc.default_microphone()
     return sc.get_microphone(id=name, include_loopback=False)
@@ -99,9 +115,10 @@ class Segmenter:
     def feed(self, block, t: float):
         np = self.np
         rms = float(np.sqrt(np.mean(block * block)) + 1e-9)
-        if not self.in_speech:
-            self.floor = 0.95 * self.floor + 0.05 * min(rms, self.floor * 2)
-        is_voice = rms > max(self.floor * self.cfg.energy_ratio, 0.004)
+        # ノイズフロアは発話中も緩やかに追従（一定ノイズ下で15秒チャンクが続くのを防ぐ）
+        rate = 0.05 if not self.in_speech else 0.005
+        self.floor = (1 - rate) * self.floor + rate * min(rms, self.floor * 2 + 1e-4)
+        is_voice = rms > max(self.floor * self.cfg.energy_ratio, 0.0015)
         out = None
         if is_voice:
             if not self.in_speech:
@@ -129,7 +146,7 @@ class ASR:
         self.cfg = cfg
         self.on_segment = on_segment
         self.on_status = on_status
-        self.q: queue.Queue = queue.Queue()
+        self.q: queue.Queue = queue.Queue(maxsize=20)
         self.stop_ev = threading.Event()
         self.threads: list[threading.Thread] = []
         self.model = None
@@ -150,7 +167,7 @@ class ASR:
         if ct == "default":
             ct = "float16" if dev == "cuda" else "int8"
         self.on_status("loading", f"モデル読込中: {self.cfg.model} ({dev}/{ct}) 初回はダウンロードに数分")
-        self.model = WhisperModel(self.cfg.model, device=dev, compute_type=ct)
+        self.model = WhisperModel(self.cfg.model, device=dev, compute_type=ct, cpu_threads=max(2, (os.cpu_count() or 4) // 2))
         return dev, ct
 
     def start(self, t0: float):
@@ -160,24 +177,47 @@ class ASR:
         th.start()
         self.threads = [th]
 
-    def stop(self):
+    def stop(self, wait: float = 0.0):
         self.stop_ev.set()
+        if wait:
+            for t in list(self.threads):
+                t.join(timeout=wait)
 
-    def _capture(self, mic, label: str, source: str):
+    def _enqueue(self, item):
+        try:
+            self.q.put_nowait(item)
+        except queue.Full:  # 認識が追いつかない時は古い発話を捨てて最新を優先
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                pass
+            self.on_status("on", "認識が追いついていません（--asr-model small 等の軽いモデルを推奨）")
+            self.q.put_nowait(item)
+
+    def _capture(self, mic, label: str, source: str, name: str | None, loopback: bool):
         import numpy as np
 
         seg = Segmenter(self.cfg)
-        try:
-            with mic.recorder(samplerate=SR, channels=1, blocksize=BLOCK) as rec:
-                while not self.stop_ev.is_set():
-                    data = rec.record(numframes=BLOCK * 10)  # 300ms
-                    block = np.asarray(data, dtype=np.float32).reshape(-1)
-                    now = time.time() - self.t0
-                    out = seg.feed(block, now)
-                    if out:
-                        self.q.put((out[0], out[1], out[2], label, source))
-        except Exception as e:  # noqa: BLE001
-            self.on_status("error", f"{label}の録音エラー: {e}")
+        fails = 0
+        while not self.stop_ev.is_set():
+            try:
+                # blocksize を大きめ(0.5秒)にして、処理の揺らぎで音が欠けないようにする
+                with mic.recorder(samplerate=SR, channels=1, blocksize=SR // 2) as rec:
+                    fails = 0
+                    while not self.stop_ev.is_set():
+                        data = rec.record(numframes=BLOCK * 10)  # 300ms
+                        block = np.asarray(data, dtype=np.float32).reshape(-1)
+                        out = seg.feed(block, time.time() - self.t0)
+                        if out:
+                            self._enqueue((out[0], out[1], out[2], label, source))
+            except Exception as e:  # noqa: BLE001 - デバイス切替(Bluetooth接続等)からの自動復帰
+                fails += 1
+                self.on_status("on" if fails < 3 else "error", f"{label}の録音を再接続中: {e}")
+                time.sleep(2)
+                try:
+                    mic = _find_mic(name, loopback) or mic
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _run(self):
         try:
@@ -197,8 +237,11 @@ class ASR:
             except Exception as e:  # noqa: BLE001
                 self.on_status("error", f"{label}のデバイスが見つかりません({name or '既定'}): {e}")
                 continue
-            t = threading.Thread(target=self._capture, args=(mic, label, src), daemon=True)
+            if mic is None:  # macOS で --loopback 未指定
+                continue
+            t = threading.Thread(target=self._capture, args=(mic, label, src, name, lb), daemon=True)
             t.start()
+            self.threads.append(t)
             caps.append(f"{label}={mic.name}")
         if not caps:
             self.on_status("error", "録音デバイスがありません（--list-devices で確認）")

@@ -26,7 +26,7 @@ class LLMConfig:
     model: str = "qwen3:8b"
     temperature: float = 0.2
     num_ctx: int = 8192
-    timeout: float = 120.0
+    timeout: float = 300.0   # CPU推論だと長いプロンプトの処理に数分かかることがある
     keep_alive: str = "30m"
 
 
@@ -73,6 +73,7 @@ class LLM:
         self.cfg = cfg
         self.calls = 0
         self.last_latency = 0.0
+        self._no_think = False  # think パラメータ非対応モデルなら以後送らない
 
     @property
     def label(self) -> str:
@@ -112,11 +113,13 @@ class LLM:
                 "options": {"temperature": cfg.temperature, "num_ctx": cfg.num_ctx, "num_predict": max_tokens},
             }
             # Qwen3 等の思考モードを抑制（対応モデルのみ有効）
-            payload["think"] = False
+            if not self._no_think:
+                payload["think"] = False
             try:
                 res = _post(cfg.base_url.rstrip("/") + "/api/chat", payload, cfg.timeout)
             except LLMError as e:
-                if "think" in str(e):
+                if "think" in str(e) and "think" in payload:
+                    self._no_think = True
                     payload.pop("think", None)
                     res = _post(cfg.base_url.rstrip("/") + "/api/chat", payload, cfg.timeout)
                 else:
@@ -133,7 +136,9 @@ class LLM:
                 payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "out", "schema": schema}}
             try:
                 res = _post(cfg.base_url.rstrip("/") + "/v1/chat/completions", payload, cfg.timeout)
-            except LLMError:
+            except LLMError as e:
+                if not str(e).startswith("HTTP 4") or "response_format" not in payload:
+                    raise
                 payload.pop("response_format", None)
                 res = _post(cfg.base_url.rstrip("/") + "/v1/chat/completions", payload, cfg.timeout)
             text = res["choices"][0]["message"]["content"]

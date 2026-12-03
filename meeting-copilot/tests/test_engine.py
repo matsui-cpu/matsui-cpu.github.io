@@ -132,3 +132,27 @@ def test_livecaptions_differ():
     assert new == ["予算については800万円です。"] and part == "次に"
     new, _ = d.feed("予算については800万円です。次に")
     assert new == []
+
+
+def test_echo_dedup_and_instant_focus(tmp_path):
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    e.add_segment("予算は800万円で足りますか？", "相手", "loopback", t=10)
+    assert e.state["copilot"]["focus"].startswith("❓相手")
+    assert e.add_segment("予算は800万円で足りますか", "自分", "mic", t=11) is None
+    assert len(e.segments) == 1
+    # マイクが先に拾っても、ループバック到着で相手に付け替え
+    e.add_segment("来週の火曜日はいかがでしょうか", "自分", "mic", t=20)
+    e.add_segment("来週の火曜日はいかがでしょうか。", "相手", "loopback", t=20.5)
+    assert len(e.segments) == 2 and e.segments[-1]["speaker"] == "相手"
+
+
+def test_malformed_llm_output_does_not_break(tmp_path):
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    segs = [e.add_segment("予算の話をします。", "相手", "test")]
+    e.apply_board_delta(["not", "a", "dict"], segs)
+    e.apply_board_delta({"topic_updates": {"action": "new", "title": "予算", "icon": "💰", "summary": "s", "points": "予算は800万円"},
+                         "new_decisions": "予算は800万円で確定", "answered_question_ids": [{"id": "q1"}], "keywords": [{"word": "予算"}]}, segs)
+    st = e.state
+    assert st["topics"][0]["points"] == ["予算は800万円"]
+    assert [d["text"] for d in st["decisions"]] == ["予算は800万円で確定"]
+    assert st["keywords"][0]["word"] == "予算"

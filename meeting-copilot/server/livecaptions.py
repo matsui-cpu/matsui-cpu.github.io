@@ -74,10 +74,13 @@ class LiveCaptionsSource:
     def start(self, t0: float):
         self.t0 = t0
         self.stop_ev.clear()
-        threading.Thread(target=self._run, daemon=True).start()
+        self._th = threading.Thread(target=self._run, daemon=True)
+        self._th.start()
 
-    def stop(self):
+    def stop(self, wait: float = 0.0):
         self.stop_ev.set()
+        if wait and getattr(self, "_th", None):
+            self._th.join(timeout=wait)
 
     def _find(self, auto):
         win = auto.WindowControl(searchDepth=1, ClassName="LiveCaptionsDesktopWindow")

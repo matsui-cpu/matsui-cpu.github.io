@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -47,19 +48,25 @@ def parse_replay(path: str) -> list[dict]:
 
 
 def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> FastAPI:
-    app = FastAPI(title="Meeting Copilot")
-    holder = {"asr": None}
+    holder = {"asr": None, "loop": None}
+
+    def _soon(fn):
+        loop = holder["loop"]
+        if loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(fn)
+        except RuntimeError:  # 終了処理中
+            pass
 
     def asr_status(state: str, detail: str):
-        loop.call_soon_threadsafe(lambda: engine.set_status(asr=state, asr_detail=detail))
+        _soon(lambda: engine.set_status(asr=state, asr_detail=detail))
 
     def asr_partial(text, speaker):
-        loop.call_soon_threadsafe(lambda: engine.broadcast({"type": "partial", "text": text, "speaker": speaker}))
+        _soon(lambda: engine.broadcast({"type": "partial", "text": text, "speaker": speaker}))
 
     def asr_segment(text, speaker, source, ts, te):
-        loop.call_soon_threadsafe(lambda: engine.add_segment(text, speaker, source, ts, te))
-
-    loop: asyncio.AbstractEventLoop
+        _soon(lambda: engine.add_segment(text, speaker, source, ts, te))
 
     async def start_asr():
         if asr_factory is None:
@@ -67,6 +74,9 @@ def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> 
             return
         if holder["asr"] is not None:
             return
+        old = holder.pop("old_asr", None)
+        if old is not None:  # 前回のASRスレッドの終了を待ってから（モデル二重読込・デバイス競合を防ぐ）
+            await asyncio.to_thread(old.stop, 10.0)
         try:
             a = asr_factory(asr_segment, asr_status, asr_partial)
         except Exception as e:  # noqa: BLE001
@@ -80,6 +90,7 @@ def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> 
         if a is not None:
             a.stop()
             holder["asr"] = None
+            holder["old_asr"] = a
             engine.set_status(asr="off", asr_detail="停止")
 
     async def run_replay(items: list[dict], speed: float):
@@ -93,16 +104,21 @@ def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> 
             engine.add_segment(it["text"], it["speaker"], "replay", it["t"])
         await engine.refresh()
 
-    @app.on_event("startup")
-    async def _startup():
-        nonlocal loop
-        loop = asyncio.get_running_loop()
+    @asynccontextmanager
+    async def lifespan(_app):
+        holder["loop"] = asyncio.get_running_loop()
         engine.start()
         await engine._llm_ready()
         if replay:
-            asyncio.create_task(run_replay(replay["items"], replay["speed"]))
+            holder["replay_task"] = asyncio.create_task(run_replay(replay["items"], replay["speed"]))
         if replay is None and asr_factory is not None and getattr(asr_factory, "autostart", False):
             await start_asr()
+        yield
+        stop_asr()
+        await engine.stop()
+        engine._persist()
+
+    app = FastAPI(title="Meeting Copilot", lifespan=lifespan)
 
     @app.get("/")
     async def index():
@@ -145,9 +161,16 @@ def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> 
                 await sock.send_json(msg)
 
         st = asyncio.create_task(sender())
+        st.add_done_callback(lambda t: t.cancelled() or t.exception())
         try:
             while True:
-                msg = await sock.receive_json()
+                raw = await sock.receive_text()
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
                 typ = msg.get("type")
                 if typ == "ingest":
                     engine.add_segment(msg.get("text", ""), msg.get("speaker", ""), msg.get("source", "browser"))
@@ -166,7 +189,10 @@ def create_app(engine: Engine, asr_factory=None, replay: dict | None = None) -> 
                         asyncio.create_task(engine.refresh())
                     elif act == "reset":
                         engine.reset()
-                        engine.push_state()
+                        a = holder["asr"]
+                        if a is not None:  # ASRの時刻基準も新しい会議に合わせる
+                            a.t0 = engine.started_at
+                        engine.push_state(persist_now=True)
                 elif typ == "toggle_action":
                     for a in engine.state["actions"]:
                         if a["id"] == msg.get("id"):

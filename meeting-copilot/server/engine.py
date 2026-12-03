@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import profiles, prompts, rules
-from .llm import LLM, LLMError
+from .llm import LLM
 
 MAX_TRANSCRIPT_IN_STATE = 300
 
@@ -20,7 +20,7 @@ MAX_TRANSCRIPT_IN_STATE = 300
 class EngineConfig:
     board_interval: float = 30.0      # 秒: ボード更新の最短間隔
     board_min_chars: int = 200        # 新規文字数がこれ未満なら（間隔を過ぎても）待つ
-    board_max_chars: int = 3500       # 1回のLLM呼び出しに渡す最大文字数（超過分は次回）
+    board_max_chars: int = 2000       # 1回のLLM呼び出しに渡す最大文字数（超過分は次回）。CPUのみなら1200程度に
     board_force_after: float = 90.0   # 文字数が少なくてもこの秒数経ったら更新
     copilot_interval: float = 15.0    # 秒: コパイロット更新の最短間隔
     copilot_window: float = 90.0      # 秒: コパイロットに渡す直近の範囲
@@ -42,6 +42,21 @@ def _similar(a: str, b: str, th: float = 0.72) -> bool:
     return difflib.SequenceMatcher(None, na, nb).ratio() >= th
 
 
+def _lst(v) -> list:
+    """LLM出力の「リストのはずの値」を安全にリスト化（文字列が1文字ずつ分解される事故を防ぐ）。"""
+    if isinstance(v, list):
+        return v
+    if isinstance(v, (str, dict)) and v:
+        return [v]
+    return []
+
+
+def _txt(v, key: str = "text") -> str:
+    if isinstance(v, dict):
+        v = v.get(key) or next((x for x in v.values() if isinstance(x, str)), "")
+    return str(v or "").strip()
+
+
 def _fmt_t(sec: float) -> str:
     sec = int(max(0, sec))
     return f"{sec // 60:02d}:{sec % 60:02d}"
@@ -56,6 +71,9 @@ class Engine:
         self.context = ""
         self._llm_ok: bool | None = None
         self._board_lock = asyncio.Lock()
+        self._llm_lock = asyncio.Lock()   # Ollama はCPUだと1件ずつしか捌けないので直列化
+        self._gen = 0                      # reset() 世代。reset 前に始まったLLM結果を捨てる
+        self._last_persist = 0.0
         self._copilot_lock = asyncio.Lock()
         self._wake_board = asyncio.Event()
         self._wake_copilot = asyncio.Event()
@@ -65,6 +83,7 @@ class Engine:
     # ------------------------------------------------------------------ state
     def reset(self):
         now = time.time()
+        self._gen = getattr(self, "_gen", 0) + 1
         self.started_at = now
         self.segments: list[dict] = []
         self.board_cursor = 0          # ボードに反映済みの segments の index
@@ -129,9 +148,11 @@ class Engine:
         self.status.update(kw)
         self.broadcast({"type": "status", "status": dict(self.status)})
 
-    def push_state(self):
+    def push_state(self, persist_now: bool = False):
         self.broadcast({"type": "state", "state": self.snapshot()})
-        self._persist()
+        if persist_now or time.time() - self._last_persist > 5:
+            self._last_persist = time.time()
+            self._persist()
 
     # ------------------------------------------------------------- ingest
     def add_segment(self, text: str, speaker: str = "", source: str = "manual", t: float | None = None, end: float | None = None) -> dict | None:
@@ -139,6 +160,16 @@ class Engine:
         if not text:
             return None
         start = self.elapsed() if t is None else float(t)
+        # エコー除去: スピーカーの音をマイクが拾った重複（ヘッドホン未使用時）を捨てる
+        if source in ("mic", "loopback"):
+            for prev in reversed(self.segments[-8:]):
+                if prev["source"] in ("mic", "loopback") and prev["source"] != source and abs(prev["t"] - start) < 6 and _similar(prev["text"], text, 0.6):
+                    if source == "mic":
+                        return None
+                    # 相手側(ループバック)が正。先に入ったマイク側の重複を置き換える
+                    prev["speaker"], prev["source"] = speaker or prev["speaker"], source
+                    self.push_state()
+                    return None
         seg = {
             "id": self._id("s"),
             "t": round(start, 1),
@@ -158,7 +189,12 @@ class Engine:
         self.broadcast({"type": "segment", "segment": seg})
         self._append_log("transcript.jsonl", seg)
         # 相手からの質問はコパイロットを即起動
-        if speaker not in ("自分", "me") and rules.QUESTION_RE.search(text):
+        if speaker not in ("自分", "me") and any(rules.is_question(x) for x in rules.split_sentences(text)):
+            # LLMの回答案を待つ間も「いま問われていること」は即表示
+            q = [x for x in rules.split_sentences(text) if rules.is_question(x)][-1]
+            self.state["copilot"]["focus"] = f"❓{speaker or '相手'}: {q[:120]}（回答案を作成中…）"
+            self.state["copilot"]["updated_at"] = time.time()
+            self.broadcast({"type": "state", "state": self.snapshot()})
             self._wake_copilot.set()
         if self._pending_chars() >= self.cfg.board_max_chars:
             self._wake_board.set()
@@ -198,8 +234,13 @@ class Engine:
             due = (since >= self.cfg.board_interval and pending >= self.cfg.board_min_chars) or (
                 since >= self.cfg.board_force_after and pending > 0
             )
-            if pending and (forced or due):
-                await self.update_board()
+            # 相手の質問への回答案を優先（LLMを先に譲る）
+            if pending and (forced or due) and not self._wake_copilot.is_set():
+                try:
+                    await self.update_board()
+                except Exception as e:  # noqa: BLE001 - ループは絶対に止めない
+                    self.set_status(llm_detail=f"board例外: {e}"[:200])
+                    await asyncio.sleep(2)
 
     async def _copilot_loop(self):
         while True:
@@ -208,11 +249,17 @@ class Engine:
             except asyncio.TimeoutError:
                 pass
             forced = self._wake_copilot.is_set()
-            self._wake_copilot.clear()
             has_new = self.copilot_cursor < len(self.segments)
             since = time.time() - self.last_copilot_at
             if has_new and (since >= self.cfg.copilot_interval or (forced and since >= 4)):
-                await self.update_copilot()
+                self._wake_copilot.clear()
+                try:
+                    await self.update_copilot()
+                except Exception as e:  # noqa: BLE001
+                    self.set_status(llm_detail=f"copilot例外: {e}"[:200])
+                    await asyncio.sleep(2)
+            elif not has_new:
+                self._wake_copilot.clear()
 
     # ---------------------------------------------------------- profiles
     @property
@@ -273,34 +320,48 @@ class Engine:
             i += 1
         return segs, i
 
+    async def _call_llm(self, system: str, user: str, schema: dict, max_tokens: int, label: str):
+        """LLM呼び出し（直列化・失敗時None）。"""
+        async with self._llm_lock:
+            self.set_status(busy=True)
+            try:
+                out = await asyncio.to_thread(self.llm.chat_json, system, user, schema, max_tokens)
+                self.set_status(llm_detail=f"{label} {self.llm.last_latency:.1f}s")
+                return out if isinstance(out, dict) else None
+            except Exception as e:  # noqa: BLE001
+                self._llm_ok = None
+                self.set_status(llm_detail=f"{label}失敗→ルール: {e}"[:200])
+                return None
+            finally:
+                self.set_status(busy=False)
+
     async def update_board(self):
         async with self._board_lock:
             while self.board_cursor < len(self.segments):
                 new_segs, next_cursor = self._take_pending()
+                gen = self._gen
                 delta = None
                 if await self._llm_ready():
-                    self.set_status(busy=True)
-                    try:
-                        delta = await asyncio.to_thread(
-                            self.llm.chat_json, self._board_system(), self._board_prompt(new_segs), prompts.BOARD_SCHEMA, 1800
-                        )
-                        self.set_status(llm_detail=f"board {self.llm.last_latency:.1f}s")
-                    except (LLMError, Exception) as e:  # noqa: BLE001
-                        self._llm_ok = None
-                        self.set_status(llm_detail=f"board失敗→ルール: {e}"[:200])
-                    finally:
-                        self.set_status(busy=False)
+                    delta = await self._call_llm(self._board_system(), self._board_prompt(new_segs), prompts.BOARD_SCHEMA, 1800, "board")
+                if gen != self._gen:  # 途中でリセットされた
+                    return
                 if delta is None:
                     delta = rules.board_delta(new_segs, self.active_topic)
-                self.apply_board_delta(delta, new_segs)
+                try:
+                    self.apply_board_delta(delta, new_segs)
+                except Exception as e:  # noqa: BLE001 - 壊れた出力はルールで代替
+                    self.set_status(llm_detail=f"board出力不正→ルール: {e}"[:200])
+                    self.apply_board_delta(rules.board_delta(new_segs, self.active_topic), new_segs)
                 self.board_cursor = next_cursor
                 self.last_board_at = time.time()
-                self.push_state()
-                # 溜まりすぎていたら続けて処理（長時間の取りこぼし防止）
-                if self._pending_chars() < self.cfg.board_min_chars:
+                self.push_state(persist_now=True)
+                # 1回分を超えて溜まっている時だけ続けて処理（コパイロットを優先）
+                if self._pending_chars() < self.cfg.board_max_chars or self._wake_copilot.is_set():
                     break
 
     def apply_board_delta(self, d: dict, new_segs: list[dict]):
+        if not isinstance(d, dict):
+            d = {}
         st = self.state
         m = st["meeting"]
         if d.get("theme"):
@@ -312,11 +373,11 @@ class Engine:
         t0 = new_segs[0]["t"] if new_segs else self.elapsed()
         t1 = new_segs[-1].get("end", t0) if new_segs else self.elapsed()
         speakers = sorted({s["speaker"] for s in new_segs if s.get("speaker")})
-        for u in d.get("topic_updates") or []:
+        for u in _lst(d.get("topic_updates")):
             if not isinstance(u, dict):
                 continue
             at = self.active_topic
-            pts = [str(p)[:80] for p in (u.get("points") or []) if str(p).strip()]
+            pts = [_txt(p)[:80] for p in _lst(u.get("points")) if _txt(p)]
             if u.get("action") == "new" or at is None:
                 # 直前とほぼ同じ見出しなら新規にしない
                 if at is not None and _similar(at["title"], u.get("title", ""), 0.85):
@@ -362,7 +423,7 @@ class Engine:
 
         def add(kind: str, prefix: str, items, build):
             existing = st[kind]
-            for it in items or []:
+            for it in _lst(items):
                 obj = build(it)
                 if not obj or not obj.get("text"):
                     continue
@@ -371,7 +432,7 @@ class Engine:
                 obj.update({"id": self._id(prefix), "topic_id": tid, "t": round(t1, 1)})
                 existing.append(obj)
 
-        add("decisions", "d", d.get("new_decisions"), lambda x: {"text": str(x if not isinstance(x, dict) else x.get("text", ""))[:80]})
+        add("decisions", "d", d.get("new_decisions"), lambda x: {"text": _txt(x)[:80]})
         add(
             "actions",
             "a",
@@ -396,12 +457,12 @@ class Engine:
             if isinstance(x, dict)
             else {"text": str(x)[:80], "asked_by": "", "answered": False},
         )
-        answered = set(d.get("answered_question_ids") or [])
+        answered = {x for x in _lst(d.get("answered_question_ids")) if isinstance(x, str)}
         for q in st["questions"]:
             if q["id"] in answered:
                 q["answered"] = True
-        for w in d.get("keywords") or []:
-            w = str(w).strip()[:20]
+        for w in _lst(d.get("keywords")):
+            w = _txt(w, "word")[:20]
             if w:
                 self.kw[w] += 1
         st["keywords"] = [{"word": w, "count": c} for w, c in self.kw.most_common(30)]
@@ -439,36 +500,29 @@ class Engine:
             end_t = self.segments[-1]["t"]
             recent = [s for s in self.segments[-40:] if s["t"] >= end_t - self.cfg.copilot_window] or self.segments[-5:]
             cursor = len(self.segments)
+            gen = self._gen
             out = None
             if await self._llm_ready():
-                self.set_status(busy=True)
-                try:
-                    out = await asyncio.to_thread(
-                        self.llm.chat_json, self._copilot_system(), self._copilot_prompt(recent), prompts.COPILOT_SCHEMA, 900
-                    )
-                    self.set_status(llm_detail=f"copilot {self.llm.last_latency:.1f}s")
-                except (LLMError, Exception) as e:  # noqa: BLE001
-                    self._llm_ok = None
-                    self.set_status(llm_detail=f"copilot失敗→ルール: {e}"[:200])
-                finally:
-                    self.set_status(busy=False)
+                out = await self._call_llm(self._copilot_system(), self._copilot_prompt(recent), prompts.COPILOT_SCHEMA, 900, "copilot")
+            if gen != self._gen:
+                return
             if out is None:
                 all_text = self.context + "\n" + "\n".join(s["text"] for s in self.segments[-400:])
-                out = rules.copilot(recent, all_text, self.context, self.profile["checklist"])
+                out = rules.copilot(recent, all_text, self.context, self.profile["checklist"], self.profile.get("anticipate"))
             cp = self.state["copilot"]
             cp["updated_at"] = time.time()
             cp["focus"] = str(out.get("focus", ""))[:160]
             cp["replies"] = [
                 {"text": str(r.get("text", ""))[:200], "intent": str(r.get("intent", ""))[:8]}
-                for r in (out.get("replies") or [])
+                for r in _lst(out.get("replies"))
                 if isinstance(r, dict) and r.get("text")
             ][:4]
-            cp["ask"] = [str(x)[:120] for x in (out.get("ask") or [])][:4]
+            cp["ask"] = [_txt(x, "q")[:120] for x in _lst(out.get("ask")) if _txt(x, "q")][:4]
             cp["anticipate"] = [
-                {"q": str(a.get("q", ""))[:120], "a": str(a.get("a", ""))[:160]} for a in (out.get("anticipate") or []) if isinstance(a, dict)
+                {"q": str(a.get("q", ""))[:120], "a": str(a.get("a", ""))[:160]} for a in _lst(out.get("anticipate")) if isinstance(a, dict)
             ][:4]
-            cp["risks"] = [str(x)[:120] for x in (out.get("risks") or [])][:4]
-            cp["missing"] = [str(x)[:60] for x in (out.get("missing") or [])][:6]
+            cp["risks"] = [_txt(x)[:120] for x in _lst(out.get("risks")) if _txt(x)][:4]
+            cp["missing"] = [_txt(x)[:60] for x in _lst(out.get("missing")) if _txt(x)][:6]
             self.copilot_cursor = cursor
             self.last_copilot_at = time.time()
             self.push_state()
@@ -544,15 +598,8 @@ class Engine:
             "open_questions": [q["text"] for q in st["questions"] if not q["answered"]],
         }
         user = (("## 会議前情報\n" + self.context[:1500] + "\n\n") if self.context else "") + "## 会議ボード\n" + json.dumps(compact, ensure_ascii=False)
-        self.set_status(busy=True)
-        try:
-            out = await asyncio.to_thread(self.llm.chat_json, prompts.FINAL_SYSTEM, user, prompts.FINAL_SCHEMA, 3000)
-            md = str(out.get("markdown", "")).strip()
-        except Exception as e:  # noqa: BLE001
-            self.set_status(llm_detail=f"清書失敗: {e}"[:200])
-            return base
-        finally:
-            self.set_status(busy=False)
+        out = await self._call_llm(prompts.FINAL_SYSTEM, user, prompts.FINAL_SCHEMA, 3000, "清書")
+        md = str((out or {}).get("markdown", "")).strip()
         if not md:
             return base
         transcript = base[base.find("## 文字起こし"):] if "## 文字起こし" in base else ""

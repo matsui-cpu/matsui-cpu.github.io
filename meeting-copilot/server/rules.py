@@ -18,7 +18,7 @@ DUE_RE = re.compile(r"((?:今日|明日|明後日|今週|来週|再来週|今月
 OWNER_RE = re.compile(r"([一-龥ァ-ヴーA-Za-z]{1,8})(?:さん|様|くん|部長|課長|チーム)(?:が|に|から|の方で)")
 
 STOP = set(
-    "こと もの ところ ため よう それ これ あれ どれ ここ そこ 感じ 方 形 話 件 今回 今日 皆さん 私 僕 自分 我々 弊社 御社 はい ええ うん そう 本当 一応 ちょっと 少し あと まあ 結構 全然 大丈夫 ありがとう お願い 確認 対応 部分 意味 場合 以上 以下 必要 可能 状況 状態 関係 予定 時間 ちなみに 基本 実際 なるほど 本日 一時間 最後 次回 次 前回 よろしく 失礼 お時間 ご確認 お伺い いただき 御座 現在 一つ 二つ 皆様 様 当社 そちら こちら 内容 イメージ 検討 理解 認識 お話 説明 ポイント 辺り 程度".split()
+    "こと もの ところ ため よう それ これ あれ どれ ここ そこ 感じ 方 形 話 件 今回 今日 皆さん 私 僕 自分 我々 弊社 御社 はい ええ うん そう 本当 一応 ちょっと 少し あと まあ 結構 全然 大丈夫 ありがとう お願い 確認 対応 部分 意味 場合 以上 以下 必要 可能 状況 状態 関係 予定 時間 ちなみに 基本 実際 なるほど 本日 一時間 最後 次回 次 前回 よろしく 失礼 お時間 ご確認 お伺い いただき 御座 現在 一つ 二つ 皆様 様 当社 そちら こちら 内容 イメージ 検討 理解 認識 お話 説明 ポイント 辺り 程度 先週 来週 今週 明日 昨日 先方 先日 今後 以前 最近 全体 一旦 一度 方向 方式 具体 個人 二割 ミーティング 定例 来週水曜 お疲れ".split()
 )
 WORD_RE = re.compile(r"[一-龥々]{2,8}|[ァ-ヴー]{3,12}|[A-Za-z][A-Za-z0-9\-\.]{1,15}|\d+(?:\.\d+)?(?:万|億|千|円|%|％|人|件|社|ヶ月|か月|日|週間|年)")
 
@@ -162,7 +162,7 @@ def board_delta(new_segments: list[dict], active_topic: dict | None) -> dict:
                 "action": "new" if (tp["new"] or active_topic is None) else "update",
                 "title": title,
                 "icon": pick_icon("".join(sents)),
-                "summary": _short(content[0] if content else sents[0], 60),
+                "summary": _short(scored[0] if scored else sents[0], 60),
                 "points": pts[-6:],
                 "relation_label": "次に" if (tp["new"] and (i > 0 or active_topic is not None)) else "",
             }
@@ -192,7 +192,7 @@ def board_delta(new_segments: list[dict], active_topic: dict | None) -> dict:
     }
 
 
-def copilot(recent: list[dict], all_text: str, context: str = "", checklist: list | None = None) -> dict:
+def copilot(recent: list[dict], all_text: str, context: str = "", checklist: list | None = None, anticipate_tpl: list | None = None) -> dict:
     """直近発言から回答案・質問・懸念・不足情報をテンプレートで生成。"""
     others = [s for s in recent if s.get("speaker") not in ("自分", "me")]
     last_q = ""
@@ -232,10 +232,10 @@ def copilot(recent: list[dict], all_text: str, context: str = "", checklist: lis
         ask.append("今回の取り組みで、何が達成できれば成功と言えますか？")
     if not ask:
         ask.append(f"{k}について、もう少し具体的に伺えますか？")
-    anticipate = [
-        {"q": f"{k}の費用・工数はどのくらいかかりますか？", "a": "幅を持たせた概算＋前提条件を添えて回答"},
-        {"q": "他社・他案と比べて何が違いますか？", "a": "相手の課題に直結する差別化ポイントを1つに絞る"},
-    ]
+    anticipate = [{"q": q.format(k=k), "a": a} for q, a in (anticipate_tpl or [
+        ("{k}の費用・工数はどのくらいかかりますか？", "幅を持たせた概算＋前提条件を添えて回答"),
+        ("他社・他案と比べて何が違いますか？", "相手の課題に直結する差別化ポイントを1つに絞る"),
+    ])]
     return {
         "focus": focus,
         "replies": replies,
