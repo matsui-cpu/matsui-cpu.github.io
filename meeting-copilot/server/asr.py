@@ -153,6 +153,18 @@ class ASR:
         self.t0 = time.time()
 
     def _load(self):
+        self.backend = "faster-whisper"
+        if self.cfg.model.startswith("mlx-community/") or self.cfg.device == "mlx":
+            # Apple Silicon: mlx-whisper（Metal/GPUを使うので faster-whisper より大幅に速い）
+            import mlx_whisper  # noqa: F401
+
+            self.backend = "mlx"
+            self.mlx_repo = self.cfg.model if "/" in self.cfg.model else "mlx-community/whisper-large-v3-turbo"
+            self.on_status("loading", f"モデル読込中: {self.mlx_repo} (mlx) 初回はダウンロードに数分")
+            import numpy as np
+
+            self._mlx_transcribe(np.zeros(SR, dtype=np.float32))  # ウォームアップ（ダウンロード含む）
+            return "mlx", "float16"
         from faster_whisper import WhisperModel
 
         dev = self.cfg.device
@@ -169,6 +181,33 @@ class ASR:
         self.on_status("loading", f"モデル読込中: {self.cfg.model} ({dev}/{ct}) 初回はダウンロードに数分")
         self.model = WhisperModel(self.cfg.model, device=dev, compute_type=ct, cpu_threads=max(2, (os.cpu_count() or 4) // 2))
         return dev, ct
+
+    def _mlx_transcribe(self, audio) -> str:
+        import mlx_whisper
+
+        r = mlx_whisper.transcribe(
+            audio,
+            path_or_hf_repo=self.mlx_repo,
+            language=self.cfg.language,
+            condition_on_previous_text=False,
+            initial_prompt=self.cfg.initial_prompt or None,
+            no_speech_threshold=0.6,
+        )
+        return str(r.get("text", "")).strip()
+
+    def _transcribe(self, audio) -> str:
+        if self.backend == "mlx":
+            return self._mlx_transcribe(audio)
+        segments, _ = self.model.transcribe(
+            audio,
+            language=self.cfg.language,
+            beam_size=self.cfg.beam_size,
+            vad_filter=True,
+            condition_on_previous_text=False,
+            initial_prompt=self.cfg.initial_prompt or None,
+            no_speech_threshold=0.6,
+        )
+        return "".join(s.text for s in segments).strip()
 
     def start(self, t0: float):
         self.t0 = t0
@@ -223,7 +262,8 @@ class ASR:
         try:
             dev, ct = self._load()
         except Exception as e:  # noqa: BLE001
-            self.on_status("error", f"faster-whisper を読み込めません: {e}  → pip install -r requirements-asr.txt")
+            hint = "pip install mlx-whisper" if self.cfg.model.startswith("mlx-community/") else "pip install -r requirements-asr.txt"
+            self.on_status("error", f"音声認識モデルを読み込めません: {e}  → {hint}")
             return
         caps = []
         for name, label, src, lb in (
@@ -253,16 +293,7 @@ class ASR:
             except queue.Empty:
                 continue
             try:
-                segments, _ = self.model.transcribe(
-                    audio,
-                    language=self.cfg.language,
-                    beam_size=self.cfg.beam_size,
-                    vad_filter=True,
-                    condition_on_previous_text=False,
-                    initial_prompt=self.cfg.initial_prompt or None,
-                    no_speech_threshold=0.6,
-                )
-                text = "".join(s.text for s in segments).strip()
+                text = self._transcribe(audio)
             except Exception as e:  # noqa: BLE001
                 self.on_status("error", f"認識エラー: {e}")
                 continue

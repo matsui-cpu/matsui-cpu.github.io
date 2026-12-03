@@ -77,6 +77,7 @@ python run.py --title "A社 要件ヒアリング" --context my_context.md
 | まず動きを見る（録音なしデモ） | `python run.py --replay samples/sales_meeting.txt --speed 20 --context samples/context_sample.md` |
 | LLMなしで試す | `python run.py --llm none` |
 | 文字起こしはChromeに任せる（GPU無しPC向け） | `python run.py --no-asr` → 画面の「ブラウザ音声認識」 |
+| Apple Silicon Mac で高速に | `pip install mlx-whisper` → `--asr-model mlx-community/whisper-large-v3-turbo` |
 | 精度より速度（CPUのみ） | `--asr-model small` または `--asr-model large-v3-turbo --compute-type int8` |
 | 固有名詞を認識させたい | `--hotwords "株式会社〇〇 SAP kintone 稟議"` |
 | LM Studio / llama.cpp を使う | `--llm openai --llm-url http://localhost:1234 --llm-model <モデル名>` |

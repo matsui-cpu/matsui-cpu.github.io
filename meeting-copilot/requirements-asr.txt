@@ -2,3 +2,5 @@
 numpy>=1.26
 soundcard>=0.4.3
 faster-whisper>=1.1
+# Apple Silicon Mac で高速化したい場合（任意）: pip install mlx-whisper
+#   python run.py --asr-model mlx-community/whisper-large-v3-turbo --loopback BlackHole

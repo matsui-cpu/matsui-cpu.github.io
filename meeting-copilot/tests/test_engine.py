@@ -175,3 +175,18 @@ def test_snapshot_html(tmp_path):
     e.add_segment("</script><b>x</b> 予算の話です", "相手", "test")
     html = build_snapshot(e)
     assert "window.__SNAPSHOT__" in html and "</script><b>" not in html
+
+
+def test_asr_pipeline_with_fake_model():
+    """モデル・音声デバイスなしでASRの区切り→認識→コールバックの流れを検証。"""
+    import numpy as np
+    from server.asr import ASR, ASRConfig, SR
+
+    got, status = [], []
+    a = ASR(ASRConfig(), lambda *x: got.append(x), lambda s, d: status.append((s, d)))
+    a.backend = "fake"
+    a._transcribe = lambda audio: "ご視聴ありがとうございました" if len(audio) < SR else "予算は八百万円です"
+    for i in range(25):  # キューは20件で古いものから捨てる
+        a._enqueue((np.zeros(SR * 2, dtype=np.float32), i, i + 2, "相手", "loopback"))
+    assert a.q.qsize() == 20 and any("追いついていません" in d for _, d in status)
+    a._enqueue((np.zeros(SR // 2, dtype=np.float32), 30, 30.5, "相手", "loopback"))
