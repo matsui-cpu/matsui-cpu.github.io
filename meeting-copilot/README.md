@@ -28,7 +28,8 @@ Chrome音声認識 ┘   (kotoba-whisper)   └─ 議事録・ログ保存 (log
 
 ## セットアップ（初回のみ）
 
-### 1. Python 3.10 以上（3.12 推奨）をインストール
+### 1. Python 3.10〜3.14（3.12 推奨）をインストール
+（3.15 は音声認識ライブラリ ctranslate2 が未対応で入りません。2026-12 時点）
 https://www.python.org/ （Windowsは「Add python.exe to PATH」にチェック）
 
 ### 2. Ollama（ローカルLLM）をインストールしてモデルを取得
@@ -40,7 +41,9 @@ ollama pull qwen3:8b
 |---|---|
 | メモリ16GB / GPU 8GB | `qwen3:8b`（標準）、軽くしたいなら `qwen3:4b` / `gemma3:4b` |
 | GPU 12〜16GB | `qwen3:14b` / `gemma3:12b` |
-| GPU 24GB以上 / Mac 32GB以上 | `qwen3:30b-a3b`（速くて賢い） |
+| GPU 24GB以上 / Mac 32GB以上 | `qwen3:30b-a3b`（速くて賢い。Apple M5・32GB の実測でボード更新 約9秒・回答案 約13秒、qwen3:8b の約2倍速） |
+
+`--llm-model` を省略すると（auto）、メモリ30GB以上で `qwen3:30b-a3b` が取得済みならそれを、そうでなければ `qwen3:8b` を自動で使います。
 
 ### 3. このツールを入れる
 ```
@@ -58,11 +61,13 @@ pip install -r requirements.txt -r requirements-asr.txt
 ```
 インストール後 `python doctor.py` で環境チェック（Ollama接続・LLMの応答速度・音声デバイス・GPU）。
 初回起動時に音声認識モデル（kotoba-whisper、約1.5GB）が自動ダウンロードされます。
+Apple Silicon の Mac は `./setup.sh` が mlx-whisper も入れ、起動時に自動で `whisper-large-v3-turbo`（GPU）を使います（実測: 1発話の認識 約0.8秒。CPU版 kotoba は約5秒）。
 
 ### 4. 相手の声（PCの再生音）を録れるようにする
 - **Windows**：設定不要（WASAPIループバックで既定スピーカーの音を録音）
-- **Mac**：[BlackHole 2ch](https://existential.audio/blackhole/) を入れ、「Audio MIDI設定」で *複数出力装置*（スピーカー＋BlackHole）を作って出力先に。起動時 `--loopback "BlackHole"`
-- デバイス確認：`python run.py --list-devices`
+- **Mac**：[BlackHole 2ch](https://existential.audio/blackhole/) を入れ（インストールに管理者パスワードが要ります）、「Audio MIDI設定」で *複数出力装置*（スピーカー＋BlackHole）を作って出力先に。BlackHole が入っていれば起動時に自動で使います（名前で指定するなら `--loopback "BlackHole"`）
+- **Mac のマイク許可**：初回はターミナル（または VS Code など起動元のアプリ）にマイクの許可が要ります。許可が無いと音声が全部0（無音）になり、画面に「音声がずっと無音（0）です」と出ます → システム設定 > プライバシーとセキュリティ > マイク でオンにして、そのアプリを再起動
+- デバイス確認：`python run.py --list-devices`／録れているかは `python doctor.py`（マイクを1秒録音して確認）
 
 ## 使い方
 
@@ -76,11 +81,11 @@ python run.py --title "A社 要件ヒアリング" --context my_context.md
 | 会議タイプを指定（コパイロットの着眼点と不足情報チェックが変わる） | `--mode sales`（営業/BANT）`internal`（定例）`1on1` `interview`（STAR）`brainstorm` `support`（クレーム）`decision`（DACI） |
 | GPUなしPCで文字起こし（Windows 11） | `--asr livecaptions`（OS標準ライブキャプションを取込、`pip install uiautomation`） |
 | **手元資料を根拠に回答案を出す** | `--kb ./my_kb`（製品資料・FAQ・価格表・過去議事録の .md/.txt を入れたフォルダ。例: `samples/kb/`） |
-| 回答案だけ速いモデルで | `--copilot-model qwen3:4b`（ボードは `--llm-model` の大きいモデル） |
+| 回答案だけ速いモデルで | `--copilot-model qwen3:4b`（ボードは `--llm-model` の大きいモデル）。※Mac（ユニファイドメモリ）では2つのモデルの入れ替えで両方遅くなったので非推奨（実測: 回答案 15→24秒） |
 | まず動きを見る（録音なしデモ） | `python run.py --replay samples/sales_meeting.txt --speed 20 --context samples/context_sample.md` |
 | LLMなしで試す | `python run.py --llm none` |
 | 文字起こしはChromeに任せる（GPU無しPC向け） | `python run.py --no-asr` → 画面の「ブラウザ音声認識」 |
-| Apple Silicon Mac で高速に | `pip install mlx-whisper` → `--asr-model mlx-community/whisper-large-v3-turbo` |
+| Apple Silicon Mac で高速に | `pip install mlx-whisper`（setup.sh で自動）→ 起動時に自動で `mlx-community/whisper-large-v3-turbo` を使用 |
 | 精度より速度（CPUのみ） | `--asr-model small` または `--asr-model large-v3-turbo --compute-type int8` |
 | 固有名詞を認識させたい | `--hotwords "株式会社〇〇 SAP kintone 稟議"` |
 | LM Studio / llama.cpp を使う | `--llm openai --llm-url http://localhost:1234 --llm-model <モデル名>` |

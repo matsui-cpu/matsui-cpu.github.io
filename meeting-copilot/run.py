@@ -36,7 +36,7 @@ def main():
     # LLM
     p.add_argument("--llm", default="ollama", choices=["ollama", "openai", "none"])
     p.add_argument("--llm-url", default=None, help="既定: ollama=http://localhost:11434 / openai=http://localhost:1234")
-    p.add_argument("--llm-model", default="qwen3:8b")
+    p.add_argument("--llm-model", default="auto", help="auto=メモリと取得済みモデルから選ぶ（32GB以上で qwen3:30b-a3b、それ以外 qwen3:8b）")
     p.add_argument("--copilot-model", default=None, help="回答案だけ別の(小さく速い)モデルにする 例: qwen3:4b")
     p.add_argument("--num-ctx", type=int, default=8192)
     p.add_argument("--board-interval", type=float, default=30.0, help="ボード更新間隔(秒)")
@@ -46,7 +46,7 @@ def main():
     p.add_argument("--asr", default="whisper", choices=["whisper", "livecaptions", "none"],
                    help="whisper=faster-whisper(マイク+PC音声) / livecaptions=Windows11ライブキャプション取込")
     p.add_argument("--no-autostart", action="store_true", help="起動時に録音を開始しない（画面のボタンで開始）")
-    p.add_argument("--asr-model", default="kotoba-tech/kotoba-whisper-v2.0-faster")
+    p.add_argument("--asr-model", default="auto", help="auto=Apple Silicon+mlx-whisper なら whisper-large-v3-turbo(mlx)、それ以外 kotoba-whisper")
     p.add_argument("--asr-device", default="auto")
     p.add_argument("--compute-type", default="default")
     p.add_argument("--beam-size", type=int, default=1)
@@ -85,6 +85,15 @@ def main():
     if a.kb and not Path(a.kb).is_dir():
         raise SystemExit(f"--kb のフォルダが見つかりません: {a.kb}")
     url = a.llm_url or ("http://localhost:11434" if a.llm == "ollama" else "http://localhost:1234")
+    from server import autoconf
+
+    if a.llm_model == "auto":
+        a.llm_model, why = autoconf.pick_llm_model(url) if a.llm == "ollama" else (autoconf.LLM_DEFAULT, "")
+        print(f"  LLMモデル(auto): {a.llm_model}  {why}")
+    if a.asr_model == "auto":
+        a.asr_model, why = autoconf.pick_asr_model()
+        if a.asr == "whisper" and not a.replay and not a.slack:
+            print(f"  音声認識モデル(auto): {a.asr_model}  {why}")
     llm = LLM(LLMConfig(backend=a.llm, base_url=url, model=a.llm_model, num_ctx=a.num_ctx))
     cllm = None
     if a.copilot_model:

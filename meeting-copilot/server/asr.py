@@ -80,6 +80,10 @@ def _find_mic(name: str | None, loopback: bool):
         if sys.platform == "darwin":
             # macOS はループバック非対応。BlackHole 等の仮想入力デバイスを名前で指定する
             if name == "":
+                # 既定: BlackHole 等の仮想デバイスが入っていれば自動で使う
+                for m in sc.all_microphones(include_loopback=False):
+                    if any(k in m.name.lower() for k in ("blackhole", "loopback audio", "soundflower")):
+                        return m
                 return None
             return sc.get_microphone(id=name, include_loopback=False)
         cands = [m for m in sc.all_microphones(include_loopback=True) if getattr(m, "isloopback", False)]
@@ -294,7 +298,7 @@ class ASR:
                 errors.append(f"{label}({name or '既定'}): {type(e).__name__} {e}".strip())
                 continue
             if mic is None:  # macOS で --loopback 未指定
-                errors.append(f"{label}: macOSは --loopback \"BlackHole\" 等の指定が必要")
+                errors.append(f"{label}: macOSで相手の声を録るには BlackHole 2ch を入れて「複数出力装置」を出力先に（入れると自動で使います。README参照）")
                 continue
             devices.append((mic, label, src, name, lb))
         if not devices:

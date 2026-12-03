@@ -25,8 +25,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--llm", default="ollama", choices=["ollama", "openai"])
     p.add_argument("--llm-url", default=None)
-    p.add_argument("--llm-model", default="qwen3:8b")
-    p.add_argument("--asr-model", default="kotoba-tech/kotoba-whisper-v2.0-faster")
+    p.add_argument("--llm-model", default="auto")
+    p.add_argument("--asr-model", default="auto")
     p.add_argument("--load-asr", action="store_true", help="音声認識モデルを実際に読み込む（初回はダウンロード）")
     p.add_argument("--slack", action="store_true", help="Slackトークンも確認")
     a = p.parse_args()
@@ -46,6 +46,15 @@ def main():
     from server.llm import LLM, LLMConfig
 
     url = a.llm_url or ("http://localhost:11434" if a.llm == "ollama" else "http://localhost:1234")
+    from server import autoconf
+
+    print(f"メモリ: {autoconf.total_memory_gb():.0f}GB")
+    if a.llm_model == "auto":
+        a.llm_model, why = autoconf.pick_llm_model(url) if a.llm == "ollama" else (autoconf.LLM_DEFAULT, "")
+        line(OK, f"LLMモデル(auto) {a.llm_model}", why)
+    if a.asr_model == "auto":
+        a.asr_model, why = autoconf.pick_asr_model()
+        line(OK, f"音声認識モデル(auto) {a.asr_model}", why)
     llm = LLM(LLMConfig(backend=a.llm, base_url=url, model=a.llm_model))
     ok, detail = llm.available()
     line(OK if ok else NG, f"LLM {llm.label}", detail if not ok else url)
@@ -103,11 +112,17 @@ def main():
 
     if a.load_asr:
         try:
-            from faster_whisper import WhisperModel
+            import numpy as np
+
+            from server.asr import ASR, SR, ASRConfig
 
             t0 = time.time()
-            WhisperModel(a.asr_model, device="auto", compute_type="default")
-            line(OK, f"音声認識モデル {a.asr_model}", f"読込 {time.time() - t0:.0f}秒")
+            asr = ASR(ASRConfig(model=a.asr_model), lambda *x: None, lambda *x: None)
+            dev, ct = asr._load()
+            load = time.time() - t0
+            t1 = time.time()
+            asr._transcribe(np.zeros(SR * 3, dtype=np.float32))
+            line(OK, f"音声認識モデル {a.asr_model}", f"{dev}/{ct} 読込 {load:.0f}秒・3秒の音声の認識 {time.time() - t1:.1f}秒")
         except Exception as e:  # noqa: BLE001
             line(NG, f"音声認識モデル {a.asr_model}", str(e)[:200])
 

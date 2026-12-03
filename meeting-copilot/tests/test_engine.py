@@ -255,3 +255,35 @@ def test_echo_split_into_several_mic_fragments(tmp_path):
         ("自分", "なるほど、それは大変ですね。"),
     ]
     assert len(e.state["transcript"]) == 2 and e.state["stats"]["segments"] == 2
+
+
+def test_transcript_log_replays_without_echo_duplicates(tmp_path):
+    from server.app import parse_replay
+
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    e.add_segment("警備と営業管理で4人です。", "自分", "mic", t=136.5, end=139.0)
+    e.add_segment("でも、その間、他の仕事がほぼ止まります。", "自分", "mic", t=139.5, end=143.0)
+    e.add_segment("経理と営業管理で4人です。でも、その間、他の仕事がほぼ止まります。", "相手", "loopback", t=136.2, end=143.4)
+    e.add_segment("なるほど、それは大変ですね。", "自分", "mic", t=144.2, end=146.0)
+    items = parse_replay(str(e.log_path / "transcript.jsonl"))
+    assert [(i["speaker"], i["text"]) for i in items] == [(s["speaker"], s["text"]) for s in e.segments]
+
+
+def test_board_ignores_goals_from_context_until_said(tmp_path):
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    e.context = "## この会議のゴール\n- 概算見積(複数パターン)の提出約束を取り付ける。\n- 次回打ち合わせの日程を決める。"
+    s1 = [e.add_segment("月末の集計に3日かかっています。", "相手", "test", t=10)]
+    e.apply_board_delta({"new_actions": [{"text": "次回の概算見積提出", "owner": "自分"}, {"text": "集計の手順を確認", "owner": "自分"}]}, s1)
+    assert [a["text"] for a in e.state["actions"]] == ["集計の手順を確認"]
+    s2 = [e.add_segment("では概算見積を三パターン、来週金曜までに提出します。", "自分", "test", t=900)]
+    e.apply_board_delta({"new_actions": [{"text": "概算見積を三パターン提出", "owner": "自分", "due": "来週金曜"}]}, s2)
+    assert "概算見積を三パターン提出" in [a["text"] for a in e.state["actions"]]
+
+
+def test_autoconf_picks_model_by_memory():
+    from server import autoconf
+
+    assert autoconf.pick_llm_model(mem_gb=32, models=["qwen3:8b", "qwen3:30b-a3b"])[0] == "qwen3:30b-a3b"
+    assert autoconf.pick_llm_model(mem_gb=16, models=["qwen3:8b", "qwen3:30b-a3b"])[0] == "qwen3:8b"
+    assert autoconf.pick_llm_model(mem_gb=32, models=["qwen3:8b"])[0] == "qwen3:8b"
+    assert autoconf.pick_llm_model(mem_gb=16, models=[])[0] == "qwen3:8b"

@@ -30,7 +30,19 @@ def parse_replay(path: str) -> list[dict]:
             continue
         if line.startswith("{"):
             o = json.loads(line)
-            out.append({"t": float(o.get("t", t)), "speaker": o.get("speaker", ""), "text": o.get("text", "")})
+            sid = o.get("id")
+            # transcript.jsonl のエコー除去の記録: 同じ id の発言を置き換え（replaced_echo）／取り消し（dropped）
+            if sid and (o.get("replaced_echo") or o.get("dropped")):
+                k = next((i for i in range(len(out) - 1, -1, -1) if out[i].get("id") == sid), None)
+                if k is not None:
+                    if o.get("dropped"):
+                        del out[k]
+                    else:
+                        out[k].update(speaker=o.get("speaker", ""), text=o.get("text", ""))
+                    continue
+                if o.get("dropped"):
+                    continue
+            out.append({"t": float(o.get("t", t)), "speaker": o.get("speaker", ""), "text": o.get("text", ""), **({"id": sid} if sid else {})})
             t = out[-1]["t"] + 3
             continue
         m = re.match(r"^\[?(\d{1,2}):(\d{2})(?::(\d{2}))?\]?\s*(.*)$", line)

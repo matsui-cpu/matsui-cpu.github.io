@@ -39,7 +39,7 @@ def main():
     p.add_argument("transcript")
     p.add_argument("--llm", default="ollama", choices=["ollama", "openai", "none"])
     p.add_argument("--llm-url", default=None)
-    p.add_argument("--llm-model", default="qwen3:8b")
+    p.add_argument("--llm-model", default="auto", help="auto=メモリと取得済みモデルから選ぶ")
     p.add_argument("--board-every", type=float, default=60.0, help="会議時間で何秒ごとにボード更新するか")
     p.add_argument("--copilot-every", type=float, default=120.0)
     p.add_argument("--context")
@@ -49,6 +49,11 @@ def main():
     p.add_argument("--final", action="store_true", help="LLMで清書した議事録 minutes_final.md も作る")
     a = p.parse_args()
     url = a.llm_url or ("http://localhost:11434" if a.llm == "ollama" else "http://localhost:1234")
+    if a.llm_model == "auto":
+        from server import autoconf
+
+        a.llm_model, why = autoconf.pick_llm_model(url) if a.llm == "ollama" else (autoconf.LLM_DEFAULT, "")
+        print(f"LLMモデル(auto): {a.llm_model}  {why}")
     llm = LLM(LLMConfig(backend=a.llm, base_url=url, model=a.llm_model))
     out = Path(a.out)
     engine = Engine(llm, EngineConfig(log_dir=str(out), board_min_chars=1, board_max_chars=3500, mode=a.mode))

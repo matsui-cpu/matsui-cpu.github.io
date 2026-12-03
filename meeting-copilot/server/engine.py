@@ -273,6 +273,7 @@ class Engine:
         self.state["transcript"] = [x for x in tr if x is not seg]
         self.state["stats"]["segments"] -= 1
         self.state["stats"]["chars"] -= len(seg["text"])
+        self._append_log("transcript.jsonl", {"id": seg["id"], "dropped": True})
 
     def _pending_chars(self) -> int:
         return sum(len(s["text"]) for s in self.segments[self.board_cursor :])
@@ -355,7 +356,10 @@ class Engine:
         closed = [t for t in st["topics"] if t["status"] == "closed"]
         lines = []
         if self.context:
-            lines.append("## 会議前情報\n" + self.context[:1500])
+            lines.append(
+                "## 会議前情報（用語・立場の理解にだけ使う。ここに書かれた目標や予定を、発言が無いのに決定・TODO・懸念・問いにしない）\n"
+                + self.context[:1500]
+            )
         lines.append(f"## 現在のボード\nテーマ: {st['meeting']['theme'] or '(未設定)'}\n全体要約: {st['meeting']['summary'] or '(未作成)'}")
         if closed:
             old = closed[:-8]
@@ -508,11 +512,27 @@ class Engine:
         at = self.active_topic
         tid = at["id"] if at else ""
 
+        # 会議前情報の目標・予定が、まだ話に出ていないのに決定・TODOとして書かれるのを防ぐ（2026-12-04 実機:
+        # 会議前情報の「概算見積(複数パターン)の提出約束を取り付ける」が開始5分でTODOに入った）
+        ctx_lines = [ln for ln in (self.context or "").splitlines() if len(_norm(ln)) >= 4]
+        i0 = next((k for k, x in enumerate(self.segments) if new_segs and x is new_segs[0]), len(self.segments))
+        said = "".join(x["text"] for x in self.segments[max(0, i0 - 10) : i0] + list(new_segs))
+
+        def from_context_only(text: str) -> bool:
+            bi = _bigrams(text)
+            if len(bi) < 3 or not ctx_lines:
+                return False
+            in_ctx = max(len(bi & _bigrams(ln)) / len(bi) for ln in ctx_lines)
+            in_said = len(bi & _bigrams(said)) / len(bi)
+            return in_ctx >= 0.5 and in_said < 0.5
+
         def add(kind: str, prefix: str, items, build):
             existing = st[kind]
             for it in _lst(items):
                 obj = build(it)
                 if not obj or not obj.get("text"):
+                    continue
+                if kind in ("decisions", "actions") and from_context_only(obj["text"]):
                     continue
                 same = next((e for e in existing if _dup(obj["text"], e["text"])), None)
                 if same is not None:
