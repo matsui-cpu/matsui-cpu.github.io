@@ -103,9 +103,10 @@ class LLM:
             hint = "Ollamaアプリを起動（または `ollama serve`）" if self.cfg.backend == "ollama" else "LM Studio等のサーバを起動"
             return False, f"LLMサーバに接続できません: {e} → {hint}"
 
-    def chat_json(self, system: str, user: str, schema: dict | None = None, max_tokens: int = 1500) -> dict:
+    def chat_json(self, system: str, user: str, schema: dict | None = None, max_tokens: int = 1500, temperature: float | None = None) -> dict:
         t0 = time.time()
         cfg = self.cfg
+        temp = cfg.temperature if temperature is None else temperature
         if cfg.backend == "ollama":
             payload = {
                 "model": cfg.model,
@@ -113,7 +114,7 @@ class LLM:
                 "stream": False,
                 "format": schema if schema else "json",
                 "keep_alive": cfg.keep_alive,
-                "options": {"temperature": cfg.temperature, "num_ctx": cfg.num_ctx, "num_predict": max_tokens},
+                "options": {"temperature": temp, "num_ctx": cfg.num_ctx, "num_predict": max_tokens},
             }
             # Qwen3 等の思考モードを抑制（対応モデルのみ有効）
             if not self._no_think:
@@ -139,7 +140,7 @@ class LLM:
             payload = {
                 "model": cfg.model,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                "temperature": cfg.temperature,
+                "temperature": temp,
                 "max_tokens": max_tokens,
             }
             if schema:

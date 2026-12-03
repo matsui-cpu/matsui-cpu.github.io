@@ -79,3 +79,10 @@ def test_speech_after_noise_is_detected():
     audio = np.concatenate([noise, noise[: SR * 5] + _speech(5, rng), noise[: SR * 3]])
     outs = _run(audio)
     assert any(ts >= 19 and te - ts >= 3 for _, ts, te in outs)
+
+
+def test_silent_input_hint_mentions_fix():
+    from server.asr import silent_input_hint
+
+    msg = silent_input_hint("自分", "MacBook Proのマイク")
+    assert "無音" in msg and ("マイク" in msg)

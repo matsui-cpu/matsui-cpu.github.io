@@ -42,6 +42,22 @@ def _similar(a: str, b: str, th: float = 0.72) -> bool:
     return difflib.SequenceMatcher(None, na, nb).ratio() >= th
 
 
+def _bigrams(s: str) -> set[str]:
+    s = _norm(s)
+    return {s[i : i + 2] for i in range(len(s) - 1)}
+
+
+def _dup(a: str, b: str) -> bool:
+    """付箋（決定・TODO・懸念・問い）の重複判定。語順が違う言い換え
+    （「概算見積を三パターン作成」と「三パターンの概算見積作成」）も同じとみなす。"""
+    if _similar(a, b):
+        return True
+    ba, bb = _bigrams(a), _bigrams(b)
+    if len(ba) < 4 or len(bb) < 4:
+        return False
+    return len(ba & bb) / min(len(ba), len(bb)) >= 0.65
+
+
 def _lst(v) -> list:
     """LLM出力の「リストのはずの値」を安全にリスト化（文字列が1文字ずつ分解される事故を防ぐ）。"""
     if isinstance(v, list):
@@ -55,6 +71,35 @@ def _txt(v, key: str = "text") -> str:
     if isinstance(v, dict):
         v = v.get(key) or next((x for x in v.values() if isinstance(x, str)), "")
     return str(v or "").strip()
+
+
+def _coverage(short: str, long: str) -> float:
+    """short の文字のうち long に順序どおり含まれる割合。"""
+    ns, nl = _norm(short), _norm(long)
+    if not ns or not nl:
+        return 0.0
+    m = difflib.SequenceMatcher(None, ns, nl, autojunk=False)
+    return sum(b.size for b in m.get_matching_blocks()) / len(ns)
+
+
+def _is_echo(mic_text: str, mic_t: float, lb_text: str, lb_t: float, lb_end: float) -> bool:
+    """マイク側の断片が、相手側（ループバック）の発話の回り込みか。
+    時間: 相手の発話の始まり〜終わりの間に始まっている（相手が話し終えた後の自分の返事は対象外）。"""
+    if not (lb_t - 1.5 <= mic_t <= max(lb_t + 1.0, lb_end - 0.3)):
+        return False
+    return _similar(mic_text, lb_text, 0.6) or _coverage(mic_text, lb_text) >= 0.6
+
+
+_TEMPLATE_RE = re.compile(r"^(質問|懸念|missing|回答案?|リスク)\s*\d+$|1文で|問われていること|結論→理由|答え方のヒント", re.I)
+
+
+def _looks_like_template(out: dict) -> bool:
+    """コパイロットの出力が、項目の説明や番号の雛形（「質問1」など）を写しただけか。"""
+    texts = [str(out.get("focus", ""))]
+    texts += [_txt(r) for r in _lst(out.get("replies"))]
+    texts += [_txt(x, "q") for x in _lst(out.get("ask"))] + [_txt(x) for x in _lst(out.get("risks"))] + [_txt(x) for x in _lst(out.get("missing"))]
+    hits = sum(1 for t in texts if t and _TEMPLATE_RE.search(t.strip()))
+    return hits >= 2
 
 
 def _fmt_t(sec: float) -> str:
@@ -165,13 +210,23 @@ class Engine:
             return None
         start = self.elapsed() if t is None else float(t)
         # エコー除去: スピーカーの音をマイクが拾った重複（ヘッドホン未使用時）を捨てる
+        # エコー除去: スピーカーの音をマイクが拾った重複（ヘッドホン未使用時）を捨てる。
+        # 相手の1発話がマイク側では2〜3個に分かれて届くので、相手の発話時間内に始まり
+        # 文字の大部分が相手側の文に含まれるマイク断片はすべてエコーとみなす（2026-12-03 実機シミュレーション）。
         if source in ("mic", "loopback"):
-            for prev in reversed(self.segments[-8:]):
-                if prev["source"] in ("mic", "loopback") and prev["source"] != source and abs(prev["t"] - start) < 6 and _similar(prev["text"], text, 0.6):
-                    if source == "mic":
-                        return None
-                    # 相手側(ループバック)が正。先に入ったマイク側の重複を置き換える
-                    prev["speaker"], prev["source"] = speaker or prev["speaker"], source
+            end_ = end if end is not None else start + max(1.0, len(text) / 7)
+            if source == "mic":
+                if any(p["source"] == "loopback" and _is_echo(text, start, p["text"], p["t"], p["end"]) for p in self.segments[-12:]):
+                    return None
+            else:
+                echoes = [p for p in self.segments[-12:] if p["source"] == "mic" and _is_echo(p["text"], p["t"], text, start, end_)]
+                if echoes:
+                    # 相手側（ループバック）の文字起こしが正（マイク経由は音がこもり誤認識が多い）。先に入ったマイク側を置き換える
+                    keep = echoes[0]
+                    keep.update(text=text, speaker=speaker or keep["speaker"], source=source, end=round(end_, 1))
+                    for p in echoes[1:]:
+                        self._drop_segment(p)
+                    self._append_log("transcript.jsonl", {**keep, "replaced_echo": True})
                     self.push_state()
                     return None
         seg = {
@@ -203,6 +258,21 @@ class Engine:
         if self._pending_chars() >= self.cfg.board_max_chars:
             self._wake_board.set()
         return seg
+
+    def _drop_segment(self, seg: dict):
+        try:
+            i = next(k for k, x in enumerate(self.segments) if x is seg)
+        except StopIteration:
+            return
+        del self.segments[i]
+        if i < self.board_cursor:
+            self.board_cursor -= 1
+        if i < self.copilot_cursor:
+            self.copilot_cursor -= 1
+        tr = self.state["transcript"]
+        self.state["transcript"] = [x for x in tr if x is not seg]
+        self.state["stats"]["segments"] -= 1
+        self.state["stats"]["chars"] -= len(seg["text"])
 
     def _pending_chars(self) -> int:
         return sum(len(s["text"]) for s in self.segments[self.board_cursor :])
@@ -326,13 +396,13 @@ class Engine:
             i += 1
         return segs, i
 
-    async def _call_llm(self, system: str, user: str, schema: dict, max_tokens: int, label: str, llm: LLM | None = None):
+    async def _call_llm(self, system: str, user: str, schema: dict, max_tokens: int, label: str, llm: LLM | None = None, temperature: float | None = None):
         """LLM呼び出し（直列化・失敗時None）。"""
         llm = llm or self.llm
         async with self._llm_lock:
             self.set_status(busy=True)
             try:
-                out = await asyncio.to_thread(llm.chat_json, system, user, schema, max_tokens)
+                out = await asyncio.to_thread(llm.chat_json, system, user, schema, max_tokens, temperature)
                 self.set_status(llm_detail=f"{label} {llm.last_latency:.1f}s")
                 return out if isinstance(out, dict) else None
             except Exception as e:  # noqa: BLE001
@@ -444,7 +514,12 @@ class Engine:
                 obj = build(it)
                 if not obj or not obj.get("text"):
                     continue
-                if any(_similar(obj["text"], e["text"]) for e in existing):
+                same = next((e for e in existing if _dup(obj["text"], e["text"])), None)
+                if same is not None:
+                    # 言い換えの重複は足さず、担当・期限が新しく分かったら既存の付箋に補う
+                    for k in ("owner", "due"):
+                        if obj.get(k) and not same.get(k):
+                            same[k] = obj[k]
                     continue
                 obj.update({"id": self._id(prefix), "topic_id": tid, "t": round(t1, 1)})
                 existing.append(obj)
@@ -537,6 +612,11 @@ class Engine:
             out = None
             if await self._llm_ready():
                 out = await self._call_llm(self._copilot_system(), self._copilot_prompt(recent), prompts.COPILOT_SCHEMA, 900, "copilot", self.copilot_llm)
+                if out is not None and _looks_like_template(out):
+                    # 説明文を値に写しただけの出力（2026-12-03 実機: qwen3:30b-a3b）。温度を上げて1回だけやり直す
+                    out = await self._call_llm(self._copilot_system(), self._copilot_prompt(recent), prompts.COPILOT_SCHEMA, 900, "copilot再試行", self.copilot_llm, 0.7)
+                    if out is not None and _looks_like_template(out):
+                        out = None
             if gen != self._gen:
                 return
             if out is None:

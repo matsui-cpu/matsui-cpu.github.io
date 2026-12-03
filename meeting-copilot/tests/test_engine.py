@@ -221,3 +221,37 @@ def test_update_with_different_title_starts_new_topic(tmp_path):
     e.apply_board_delta({"topic_updates": [{"action": "update", "title": "承認ルート設定", "icon": "✅", "summary": "金額で分岐", "points": ["金額で分岐"]}]}, s3)
     assert [t["title"] for t in e.state["topics"]] == ["現行業務の課題と原因", "承認ルート設定"]
     assert e.state["topics"][0]["status"] == "closed"
+
+
+def test_paraphrased_todo_is_merged_and_due_filled(tmp_path):
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    s = [e.add_segment("三パターンの概算見積を来週金曜までにお送りします。", "自分", "test", t=10)]
+    e.apply_board_delta({"new_actions": [{"text": "概算見積を三パターン作成", "owner": "自分"}]}, s)
+    e.apply_board_delta({"new_actions": [{"text": "三パターンの概算見積作成", "owner": "自分", "due": "来週金曜"}, {"text": "見積の前提条件を確認", "owner": "相手"}]}, s)
+    acts = e.state["actions"]
+    assert [a["text"] for a in acts] == ["概算見積を三パターン作成", "見積の前提条件を確認"]
+    assert acts[0]["due"] == "来週金曜"
+
+
+def test_copilot_template_echo_is_detected():
+    from server.engine import _looks_like_template
+
+    bad = {"focus": "相手が求めていること・問われていることを1文で", "replies": [{"text": "結論→理由→次の一手", "intent": "回答"}], "ask": ["質問1", "質問2"], "risks": ["懸念1"], "missing": ["missing1"]}
+    good = {"focus": "保守期限が来年9月で切れる点", "replies": [{"text": "9月までに切り替えられる計画をご提案します。", "intent": "提案"}], "ask": ["データ件数はどのくらいですか？"], "risks": [], "missing": ["決裁者"]}
+    assert _looks_like_template(bad)
+    assert not _looks_like_template(good)
+
+
+def test_echo_split_into_several_mic_fragments(tmp_path):
+    """相手の1発話がマイク側で2つに分かれて先に届いても、両方エコーとして相手の1発話にまとめる。
+    相手が話し終えた後の自分の返事は残す。"""
+    e = Engine(LLM(LLMConfig(backend="none")), EngineConfig(log_dir=str(tmp_path)))
+    e.add_segment("警備と営業管理で4人です。", "自分", "mic", t=136.5, end=139.0)
+    e.add_segment("でも、その間、他の仕事がほぼ止まります。", "自分", "mic", t=139.5, end=143.0)
+    e.add_segment("経理と営業管理で4人です。でも、その間、他の仕事がほぼ止まります。", "相手", "loopback", t=136.2, end=143.4)
+    e.add_segment("なるほど、それは大変ですね。", "自分", "mic", t=144.2, end=146.0)
+    assert [(s["speaker"], s["text"]) for s in e.segments] == [
+        ("相手", "経理と営業管理で4人です。でも、その間、他の仕事がほぼ止まります。"),
+        ("自分", "なるほど、それは大変ですね。"),
+    ]
+    assert len(e.state["transcript"]) == 2 and e.state["stats"]["segments"] == 2

@@ -249,6 +249,7 @@ class ASR:
 
         seg = Segmenter(self.cfg)
         fails = 0
+        zero_blocks = 0
         while not self.stop_ev.is_set():
             try:
                 # blocksize を大きめ(0.5秒)にして、処理の揺らぎで音が欠けないようにする
@@ -257,6 +258,15 @@ class ASR:
                     while not self.stop_ev.is_set():
                         data = rec.record(numframes=BLOCK * 10)  # 300ms
                         block = np.asarray(data, dtype=np.float32).reshape(-1)
+                        # 完全な0が続く＝OSが録音を許可していない（macOS のマイク許可が無いと黙って0が返る。2026-12-03 実機）
+                        if not block.any():
+                            zero_blocks += 1
+                            if zero_blocks == 20:  # 約6秒
+                                self.on_status("error", silent_input_hint(label, mic.name))
+                        else:
+                            if zero_blocks >= 20:
+                                self.on_status("on", f"{label}の音声を受信しました")
+                            zero_blocks = 0
                         out = seg.feed(block, time.time() - self.t0)
                         if out:
                             self._enqueue((out[0], out[1], out[2], label, source))
@@ -327,6 +337,19 @@ class ASR:
             if text:
                 self.on_segment(text, label, src, ts, te)
         self.on_status("off", "停止")
+
+
+def silent_input_hint(label: str, name: str) -> str:
+    if sys.platform == "darwin":
+        how = (
+            "macOS のマイク許可がありません → システム設定 > プライバシーとセキュリティ > マイク で、"
+            "このツールを起動したアプリ（ターミナル / VS Code など）をオンにして、そのアプリを再起動"
+        )
+        if "blackhole" in name.lower():
+            how = "BlackHole に音が流れていません → Audio MIDI設定の「複数出力装置」を出力先にしているか確認（" + how + "）"
+    else:
+        how = "OSの設定でマイクが無効・ミュートになっていないか確認（Windows: 設定 > プライバシー > マイク）"
+    return f"{label}（{name}）の音声がずっと無音（0）です: {how}"
 
 
 def clean_text(text: str) -> str:

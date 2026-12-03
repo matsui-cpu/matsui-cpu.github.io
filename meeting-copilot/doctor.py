@@ -73,6 +73,21 @@ def main():
 
         print("\n" + list_devices() + "\n")
         line(OK, "音声デバイス一覧を取得")
+        try:
+            import numpy as np
+            import soundcard as sc
+
+            from server.asr import silent_input_hint
+
+            mic = sc.default_microphone()
+            with mic.recorder(samplerate=16000, channels=1) as rec:
+                data = np.asarray(rec.record(numframes=16000), dtype=np.float32)
+            if not data.any():
+                line(NG, "マイクの録音（1秒）", silent_input_hint("自分", mic.name))
+            else:
+                line(OK, "マイクの録音（1秒）", f"{mic.name} 音量 {float(np.sqrt((data * data).mean())):.4f}")
+        except Exception as e:  # noqa: BLE001
+            line(WARN, "マイクの録音（1秒）", f"{type(e).__name__}: {e}"[:160])
         if platform.system() == "Darwin":
             line(WARN, "macOS", "相手の声を録るには BlackHole を入れて --loopback \"BlackHole\" を指定")
     except Exception as e:  # noqa: BLE001
