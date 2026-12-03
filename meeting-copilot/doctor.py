@@ -98,7 +98,13 @@ def main():
         except Exception as e:  # noqa: BLE001
             line(WARN, "マイクの録音（1秒）", f"{type(e).__name__}: {e}"[:160])
         if platform.system() == "Darwin":
-            line(WARN, "macOS", "相手の声を録るには BlackHole を入れて --loopback \"BlackHole\" を指定")
+            from server.asr import _find_mic
+
+            bh = _find_mic("", True)
+            if bh is not None:
+                line(OK, "相手の声（PC再生音）", f"{bh.name} を使います（出力先を「複数出力装置」にしておく）")
+            else:
+                line(WARN, "相手の声（PC再生音）", "BlackHole 2ch が未導入 → 入れると自動で使います（README「相手の声を録れるようにする」）")
     except Exception as e:  # noqa: BLE001
         line(WARN, "音声デバイス", f"{type(e).__name__}: {e}"[:160] + " → --asr livecaptions / --no-asr でも利用可")
 
@@ -106,7 +112,8 @@ def main():
         import ctranslate2
 
         n = ctranslate2.get_cuda_device_count()
-        line(OK if n else WARN, "GPU (CUDA)", f"{n}台" if n else "なし（CPUで動作。--asr-model small / large-v3-turbo を推奨）")
+        if n or a.asr_model.startswith("mlx-community/") is False:
+            line(OK if n else WARN, "GPU (CUDA)", f"{n}台" if n else "なし（CPUで動作。--asr-model small / large-v3-turbo を推奨）")
     except Exception:  # noqa: BLE001
         pass
 

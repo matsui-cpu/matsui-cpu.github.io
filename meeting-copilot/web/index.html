@@ -714,6 +714,11 @@ function tickAgo() {
   $('mTime').textContent = fmtT(curElapsed());
   const u = S.copilot && Number(S.copilot.updated_at);
   if (!u) { $('copAgo').textContent = ''; return; }
+  if (window.__SNAPSHOT__) {  // 保存版は開いた時刻からの経過ではなく、更新時刻そのものを出す
+    const t = new Date(u * 1000);
+    $('copAgo').textContent = '更新 ' + t.getHours() + ':' + String(t.getMinutes()).padStart(2, '0');
+    return;
+  }
   const d = Math.max(0, Math.round(Date.now() / 1000 - u));
   $('copAgo').textContent = '更新 ' + (d < 5 ? 'たった今' : d < 60 ? d + '秒前' : d < 3600 ? Math.floor(d / 60) + '分前' : fmtT(d) + '前');
 }

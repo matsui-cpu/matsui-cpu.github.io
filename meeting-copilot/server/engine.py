@@ -615,6 +615,12 @@ class Engine:
             "## 直近の会話（最後の発言が最重要）\n"
             + "\n".join(f"[{_fmt_t(s['t'])}] {s['speaker'] or '?'}: {s['text']}" for s in recent)
         )
+        # 根拠の無い言い切りを抑える指示は最後に置く（先頭のルールだけでは「4月までに稼働可能です」と言い切った。2026-12-04 実機）
+        parts.append(
+            "## 注意\n可否・金額・納期・実績は、上の会議前情報・手元資料・会話に根拠があるときだけ言い切る。"
+            + ("いまは会議前情報も手元資料も無いので、言い切らない。" if not self.context and not refs else "")
+            + "\n×「4月までに稼働可能です」 ○「要件次第ですが、4月に一部だけ動かす段階リリースなら検討できます。確認して来週お返事します」"
+        )
         return "\n\n".join(parts)
 
     async def update_copilot(self):
