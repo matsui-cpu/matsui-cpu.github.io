@@ -22,6 +22,8 @@ Chrome音声認識 ┘   (kotoba-whisper)   └─ 議事録・ログ保存 (log
   話題は「12フェーズ固定」ではなく **話題が変わったら島が増える** 方式。古い島は自動で折りたたみ、全体要約は島の要約から作り直す（階層要約）。
 - **話者の区別**：マイク＝自分、PCの再生音（Zoom/Teams/Meetの相手の声）＝相手 として別々に録るので、話者分離AIなしで「誰が言ったか」が分かる。
 
+> **Slack もまとめ続けられます**：`python run.py --slack general,proj-x` → [docs/SLACK.md](docs/SLACK.md)（トークンを置くだけ・Claude使用量ゼロ）
+
 > 使い方の詳細・ユースケース別のコツ・会議前情報テンプレート・トラブルシュートは **[docs/GUIDE.md](docs/GUIDE.md)**、技術調査は [docs/RESEARCH.md](docs/RESEARCH.md)。
 
 ## セットアップ（初回のみ）
@@ -119,9 +121,11 @@ server/asr.py       録音（マイク/ループバック）+ VAD + faster-whisp
 server/livecaptions.py  Windows 11 ライブキャプション取込
 server/profiles.py  会議タイプ別の着眼点・チェックリスト
 server/kb.py        手元資料のローカル検索（BM25・追加ライブラリ不要）
+server/slack_source.py  Slack の新着・スレッド返信の定期取得
+slack_export.py     Slack を一括取得して JSONL に（日次ダイジェスト用）
 server/llm.py       Ollama / OpenAI互換クライアント
 web/index.html      グラレコボード画面（単一HTML・オフライン可）
-docs/               仕様・調査メモ・スクリーンショット
+docs/               SPEC(内部仕様)・GUIDE(使い方)・SLACK・RESEARCH(調査)・PROGRESS(進捗)
 samples/            デモ用の会議テキストと会議前情報の例
 ```
 

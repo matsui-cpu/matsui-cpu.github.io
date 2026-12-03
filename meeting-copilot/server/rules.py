@@ -94,12 +94,21 @@ def _title(sents: list[str]) -> str:
     return "・".join(kws[:2]) if kws else _short(sents[0], 16)
 
 
+SRC_PREFIX = re.compile(r"^\[#[^\]]{1,40}\]\s*")
+
+
+def _strip_src(segs: list[dict]) -> list[dict]:
+    """Slack等の「[#チャンネル] 」接頭辞を解析対象から外す。"""
+    return [{**s, "text": SRC_PREFIX.sub("", s.get("text", ""))} for s in segs]
+
+
 def board_delta(new_segments: list[dict], active_topic: dict | None) -> dict:
     """新しい発言からボードの差分を作る（ルールベース）。
 
     話題の区切り: (1) 転換語（次に/続いて/別件…）で始まる文、または
                   (2) 直近の語彙が現トピックの語彙とほとんど重ならなくなった時（TextTiling風）。
     """
+    new_segments = _strip_src(new_segments)
     sentences: list[tuple[str, str, float]] = []
     for s in new_segments:
         for sent in split_sentences(s["text"]):
@@ -194,6 +203,7 @@ def board_delta(new_segments: list[dict], active_topic: dict | None) -> dict:
 
 def copilot(recent: list[dict], all_text: str, context: str = "", checklist: list | None = None, anticipate_tpl: list | None = None) -> dict:
     """直近発言から回答案・質問・懸念・不足情報をテンプレートで生成。"""
+    recent = _strip_src(recent)
     others = [s for s in recent if s.get("speaker") not in ("自分", "me")]
     last_q = ""
     for s in reversed(others or recent):
